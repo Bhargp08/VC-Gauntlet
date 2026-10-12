@@ -28,6 +28,37 @@ export interface ModelClient {
 
 const DEFAULT_MODEL = "gpt-4o-mini";
 const DEFAULT_BASE_URL = "https://api.openai.com/v1";
+const MAX_PROVIDER_ERROR_MESSAGE_LENGTH = 500;
+
+function providerErrorMessage(payload: unknown, apiKey: string): string | null {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
+  const record = payload as Record<string, unknown>;
+  const nested = record.error;
+  const message = typeof record.message === "string"
+    ? record.message
+    : nested && typeof nested === "object" && !Array.isArray(nested) && typeof (nested as Record<string, unknown>).message === "string"
+      ? (nested as Record<string, unknown>).message as string
+      : null;
+  if (!message) return null;
+  return (apiKey ? message.split(apiKey).join("[redacted]") : message)
+    .replace(/Bearer\s+\S+/gi, "Bearer [redacted]")
+    .replace(/AIza[\w-]+/g, "[redacted]")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, MAX_PROVIDER_ERROR_MESSAGE_LENGTH) || null;
+}
+
+async function providerHttpError(response: Response, apiKey: string): Promise<string> {
+  let message: string | null = null;
+  try {
+    message = providerErrorMessage(JSON.parse(await response.text()), apiKey);
+  } catch {
+    // Deliberately do not expose arbitrary non-JSON response bodies.
+  }
+  return message
+    ? `The AI provider returned HTTP ${response.status}: ${message}`
+    : `The AI provider returned HTTP ${response.status}.`;
+}
 
 export function providerStatus(env: Record<string, string | undefined> = process.env): ProviderStatus {
   const model = env.GAUNTLET_MODEL?.trim() || DEFAULT_MODEL;
@@ -103,7 +134,7 @@ export function createOpenAiClient(
         });
       }
       if (!response.ok) {
-        throw Object.assign(new Error("The AI provider returned an error."), {
+        throw Object.assign(new Error(await providerHttpError(response, config.apiKey)), {
           code: "provider_failure",
         });
       }
