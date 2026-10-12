@@ -1,10 +1,9 @@
-/** Shared exact-match policy for company importers; does not resolve aliases. */
+/** Exact cross-source matching only; this deliberately does not perform fuzzy dedup. */
 export function normalizeName(name: string): string {
-  let normalized = name.trim().toLowerCase().replace(/\s+/g, ' ');
-  const suffix = /(?:[\s,]+)(?:incorporated|inc|l\.?l\.?c|corporation|corp|limited|ltd|company|co|plc)\.?$/;
-  // Repeated suffixes ("Example Co., Ltd.") are stripped one at a time.
-  while (suffix.test(normalized)) {
-    normalized = normalized.replace(suffix, '').replace(/[\s,]+$/, '');
-  }
-  return normalized;
+  return name.toLowerCase().trim()
+    .replace(/\b(l\s*\.\s*l\s*\.\s*c|l\s*\.\s*p)\b\.?/gu, match => match.replace(/[.\s]/gu, ''))
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+    .replace(/(?:\s+(?:inc|incorporated|llc|corp|corporation|company|co|ltd|limited|lp|plc))+$/u, '')
+    .trim();
 }

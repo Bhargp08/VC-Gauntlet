@@ -20,7 +20,7 @@ const silent = () => {};
 
 test('shared normalization, batch parsing and all status mappings', () => {
   assert.equal(normalizeName('  ACME, L.L.C. Inc. '), 'acme');
-  assert.equal(normalizeName('A & B Corporation'), 'a & b');
+  assert.equal(normalizeName('A & B Corporation'), 'a b');
   for (const season of ['Winter', 'Spring', 'Summer', 'Fall']) assert.equal(batchYear(`${season} 2027`), 2027);
   for (const value of ['Unspecified', '', '2020', null]) assert.equal(batchYear(value), null);
   assert.deepEqual(['Active', 'Inactive', 'Acquired', 'Public', 'Other'].map(mapStatus), ['operating', 'closed', 'acquired', 'operating', 'unknown']);
