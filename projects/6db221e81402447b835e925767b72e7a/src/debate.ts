@@ -46,6 +46,13 @@ export interface DebateMessage {
   createdAt: string;
 }
 
+export interface RejectionDiagnostic {
+  role: RoleId;
+  stage: ContributionStage | null;
+  reason: string;
+  raw: string;
+}
+
 export interface DebateRun {
   id: string;
   brief: IdeaBrief;
@@ -54,6 +61,7 @@ export interface DebateRun {
   lock: { role: RoleId; stage: ContributionStage } | null;
   failure: DebateFailure | null;
   verdictRequested: boolean;
+  debug?: { rejections: RejectionDiagnostic[] };
 }
 
 export interface DebateContext {
@@ -299,14 +307,26 @@ export function completeTurn(run: DebateRun, raw: string): DebateResult {
     envelope: parsed.value,
     createdAt: new Date().toISOString(),
   };
+  const recorded = { ...run };
+  delete recorded.debug;
   const next: DebateRun = {
-    ...run,
+    ...recorded,
     messages: [...run.messages, message],
     lock: null,
     failure: null,
   };
   next.phase = nextPhase(next);
   return { ok: true, value: next };
+}
+
+export function attachRejectionDebug(run: DebateRun, rejections: RejectionDiagnostic[]): DebateRun {
+  return { ...run, debug: { rejections } };
+}
+
+export function publicDebateRun<T extends { debug?: unknown }>(run: T): Omit<T, "debug"> {
+  const copy = { ...run };
+  delete copy.debug;
+  return copy;
 }
 
 export function failTurn(run: DebateRun, error: DebateFailure): DebateRun {

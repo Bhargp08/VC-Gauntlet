@@ -9,6 +9,7 @@ import {
   providerStatus,
   readProviderConfig,
   sharedRegistry,
+  withRepairPrompt,
 } from "./provider";
 import { VC_INSTRUCTIONS } from "./vc";
 
@@ -98,5 +99,25 @@ describe("provider access", () => {
     expect(seen.body).toContain("Clinic intake copilot");
     expect(seen.authorization).toBe("Bearer secret-key");
     expect(seen.body).not.toContain("secret-key");
+  });
+
+  it("adds the failure reason and rejected output without changing role instructions", async () => {
+    let seen: { system: string; user: string } | undefined;
+    const client = withRepairPrompt(
+      {
+        async complete(input) {
+          seen = input;
+          return "repaired";
+        },
+      },
+      { reason: "threatScore must be an integer from 0 to 10.", raw: "RAW_REJECTED" },
+    );
+    await client.complete({ system: "ROLE INSTRUCTIONS stay put.", user: "Role: competitor\nStage: assessment" });
+    expect(seen?.system).toBe("ROLE INSTRUCTIONS stay put.");
+    expect(seen?.user).toContain("Role: competitor");
+    expect(seen?.user).toContain("threatScore must be an integer from 0 to 10.");
+    expect(seen?.user).toContain("RAW_REJECTED");
+    expect(seen?.user).toContain("Fix ONLY the invalid items");
+    expect(seen?.user).toContain("Preserve your analysis and scores");
   });
 });

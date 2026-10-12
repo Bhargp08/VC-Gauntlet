@@ -171,6 +171,33 @@ export function buildGenerationPrompt(
   };
 }
 
+export function repairAppendix(reason: string, raw: string): string {
+  return [
+    "REPAIR REQUEST",
+    "Your previous response was rejected by validation.",
+    `Failure reason: ${reason}`,
+    "Previous raw output:",
+    raw,
+    "Fix ONLY the invalid items named by the failure reason.",
+    "Preserve your analysis and scores where they are already valid.",
+    "Do not add a second contribution. Return one corrected JSON object and nothing else.",
+  ].join("\n");
+}
+
+export function withRepairPrompt(
+  client: ModelClient,
+  repair: { reason: string; raw: string },
+): ModelClient {
+  return {
+    complete(input) {
+      return client.complete({
+        ...input,
+        user: `${input.user}\n\n${repairAppendix(repair.reason, repair.raw)}`,
+      });
+    },
+  };
+}
+
 export async function generateContribution(
   run: DebateRun,
   role: RoleId,
