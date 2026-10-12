@@ -80,3 +80,70 @@ sqlite3 outcomes.db 'PRAGMA foreign_keys = ON; PRAGMA foreign_key_check; PRAGMA 
    normalization, format ISO-8601 timestamps, and apply source precedence when
    updating status and provenance. No importer or precedence policy is
    implemented by this schema-only foundation.
+
+---
+
+# YC directory importer
+
+From `projects/6db221e81402447b835e925767b72e7a`, run:
+
+```bash
+node data-pipeline/scripts/ingest_yc.ts
+node --test data-pipeline/scripts/ingest_yc.test.ts
+```
+
+Uses Node 24's built-in SQLite and native TypeScript support, with no new
+packages. Fetches the unofficial public yc-oss mirror at
+https://yc-oss.github.io/api/companies/all.json on demand. Three attempts at
+most, with 500 ms / 1 s backoff after failures and a 30 s per-request deadline.
+Fetch and payload validation finish before the database opens, so fetch failure
+cannot create or mutate the DB. A missing `outcomes.db` is initialized from
+unchanged `schema.sql`; ingestion is atomic with foreign keys enabled.
+
+Identity uses the numeric YC ID in `external_ids`, then exact normalized
+name + batch year, then a fresh UUID v4. Distinct YC IDs cannot claim the same
+name/year company: the second keeps NULL founded_year and its own UUID.
+Previously linked IDs remain stable across YC renames. Existing canonical
+names are preserved. Duplicate or malformed source records are logged/skipped.
+
+`Public` maps to operating/public; other YC companies get startup scale.
+Existing known scale is preserved, and industry/year fill only NULLs.
+All changed/inserted company columns get current provenance attribution.
+Status changes also write source and checked_at. Unchanged status/source retains
+its checked_at and provenance timestamps, so a re-run is a true no-op.
+
+## Shared contracts and limitations
+
+- Batch year is a proxy for founding year and may be later than actual founding.
+  Exact name/year matches across datasets can therefore be sparse. No fuzzy
+  matching is performed; NULL years never name-match.
+- `Unspecified` industry/batch is NULL; future batch years are retained.
+- A year fill that would violate name/year uniqueness stays NULL and logs a
+  collision. A batch year later than an existing dissolved year also stays NULL
+  and logs the reason, preserving the schema constraint.
+- `scripts/lib/normalize.ts` exports `normalizeName`: trim/lowercase, remove
+  periods, collapse other punctuation/whitespace, repeatedly strip trailing
+  legal suffixes. Kaggle and Form D must import this same helper to share exact
+  matching semantics. Those sibling importers are absent from this checkout.
+- `scripts/lib/status_precedence.ts` exports `canWriteStatus(currentSource,
+  incomingSource)`: YC > Kaggle/Wikidata > Form D > unrecognized/no source.
+  Equal precedence may update. Every lower-precedence importer must consult it
+  before any status write (including filling unknown). The helper cannot stop
+  arbitrary SQL that bypasses it. Form D's finalized spec forbids status writes.
+
+## Verification
+
+Seven Node tests pass: shared parsing/normalization, all status mappings and
+precedence, cross-source matching, UUID identity, NULL-only fills, collisions,
+rename matching, unchanged re-runs, skip/count logs, transaction rollback, and
+bounded fetch failures/recovery/invalid payloads, and failed-fetch prevention of DB creation/mutation.
+
+Live mirror verification ingested all 6,288 records into an isolated SQLite DB,
+with 10 distinct-name/year collisions and no skips. A second run matched all
+6,288 native IDs, created zero rows, changed zero statuses, filled zero fields,
+and left every company, external ID, and provenance value identical.
+`PRAGMA foreign_key_check` returned no violations. The plain CLI also created
+and populated the local ignored `outcomes.db` successfully.
+
+Continuum is not installed in this worker, so dependency impact checks were
+unavailable. This importer is independent of the frontend/API and changes no UI.
