@@ -163,6 +163,7 @@ export interface ContractError {
     | "provider_failure"
     | "timeout";
   message: string;
+  reason?: string;
 }
 
 export type ParseResult =
@@ -229,8 +230,26 @@ export function chairVerdictFromVcPosition(_position: VcPosition): null {
   return null;
 }
 
-function invalid(message: string): ParseResult {
-  return { ok: false, error: { code: "invalid_response", message } };
+function invalid(message: string, reason?: string): ParseResult {
+  return {
+    ok: false,
+    error: {
+      code: "invalid_response",
+      message: reason ? `${reason}: ${message}` : message,
+      ...(reason ? { reason } : {}),
+    },
+  };
+}
+
+function shown(value: unknown): string {
+  if (value === undefined) return "missing";
+  if (typeof value === "string") return JSON.stringify(value);
+  if (typeof value === "number" || typeof value === "boolean" || value === null) return String(value);
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -298,110 +317,164 @@ function parseFields(value: unknown): RoleFields | null {
   return fields;
 }
 
-function parseVc(fields: RoleFields, positionLabel: string): VcScorecard | null {
+const VC_TEXT_FIELDS = [
+  ["strongestInvestmentCase", "strongest_investment_case"],
+  ["biggestFundabilityRisk", "biggest_fundability_risk"],
+  ["marketSizeConcern", "market_size_concern"],
+  ["first100Users", "first_100_users"],
+  ["defensibilityConcern", "defensibility_concern"],
+  ["killShotQuestion", "kill_shot_question"],
+  ["oneLineVerdict", "one_line_verdict"],
+] as const;
+
+function parseVc(fields: RoleFields, positionLabel: string): VcScorecard | ParseResult {
   const score = fields.score;
   const investmentPosition = fields.investmentPosition;
-  if (typeof score !== "number" || !Number.isInteger(score) || score < 0 || score > 100) {
-    return null;
+  if (typeof score !== "number") {
+    return invalid(`score must be a number; received ${shown(score)}.`, "vc.score.not_number");
   }
-  if (typeof investmentPosition !== "string" || !isVcPosition(investmentPosition)) {
-    return null;
+  if (!Number.isInteger(score)) {
+    return invalid(`score must be an integer from 0 to 100; received ${shown(score)}.`, "vc.score.not_integer");
   }
-  if (positionLabel !== investmentPosition) return null;
-  const strongestInvestmentCase = fields.strongestInvestmentCase;
-  const biggestFundabilityRisk = fields.biggestFundabilityRisk;
-  const marketSizeConcern = fields.marketSizeConcern;
-  const first100Users = fields.first100Users;
-  const defensibilityConcern = fields.defensibilityConcern;
-  const killShotQuestion = fields.killShotQuestion;
-  const oneLineVerdict = fields.oneLineVerdict;
-  if (
-    typeof strongestInvestmentCase !== "string" ||
-    typeof biggestFundabilityRisk !== "string" ||
-    typeof marketSizeConcern !== "string" ||
-    typeof first100Users !== "string" ||
-    typeof defensibilityConcern !== "string" ||
-    typeof killShotQuestion !== "string" ||
-    typeof oneLineVerdict !== "string"
-  ) {
-    return null;
+  if (score < 0 || score > 100) {
+    return invalid(`score must be an integer from 0 to 100; received ${shown(score)}.`, "vc.score.out_of_range");
   }
-  if (
-    !strongestInvestmentCase.trim() ||
-    !biggestFundabilityRisk.trim() ||
-    !marketSizeConcern.trim() ||
-    !first100Users.trim() ||
-    !defensibilityConcern.trim() ||
-    !killShotQuestion.trim() ||
-    !oneLineVerdict.trim()
-  ) {
-    return null;
+  if (typeof investmentPosition !== "string") {
+    return invalid(
+      `investmentPosition must be a string; received ${shown(investmentPosition)}.`,
+      "vc.investment_position.not_string",
+    );
+  }
+  if (!isVcPosition(investmentPosition)) {
+    return invalid(
+      `investmentPosition must be INVEST, MAYBE, or PASS; received ${shown(investmentPosition)}.`,
+      "vc.investment_position.invalid",
+    );
+  }
+  if (positionLabel !== investmentPosition) {
+    return invalid(
+      `investmentPosition must match positionLabel; investmentPosition is ${shown(investmentPosition)} and positionLabel is ${shown(positionLabel)}.`,
+      "vc.position_label.mismatch",
+    );
+  }
+  const text: Record<(typeof VC_TEXT_FIELDS)[number][0], string> = {
+    strongestInvestmentCase: "",
+    biggestFundabilityRisk: "",
+    marketSizeConcern: "",
+    first100Users: "",
+    defensibilityConcern: "",
+    killShotQuestion: "",
+    oneLineVerdict: "",
+  };
+  for (const [field, code] of VC_TEXT_FIELDS) {
+    const value = fields[field];
+    if (typeof value !== "string") {
+      return invalid(`${field} must be a string; received ${shown(value)}.`, `vc.${code}.not_string`);
+    }
+    text[field] = value;
+  }
+  for (const [field, code] of VC_TEXT_FIELDS) {
+    if (!text[field].trim()) {
+      return invalid(`${field} is blank; received ${shown(text[field])}.`, `vc.${code}.blank`);
+    }
   }
   return {
     score,
     investmentPosition,
-    strongestInvestmentCase: strongestInvestmentCase.trim(),
-    biggestFundabilityRisk: biggestFundabilityRisk.trim(),
-    marketSizeConcern: marketSizeConcern.trim(),
-    first100Users: first100Users.trim(),
-    defensibilityConcern: defensibilityConcern.trim(),
-    killShotQuestion: killShotQuestion.trim(),
-    oneLineVerdict: oneLineVerdict.trim(),
+    strongestInvestmentCase: text.strongestInvestmentCase.trim(),
+    biggestFundabilityRisk: text.biggestFundabilityRisk.trim(),
+    marketSizeConcern: text.marketSizeConcern.trim(),
+    first100Users: text.first100Users.trim(),
+    defensibilityConcern: text.defensibilityConcern.trim(),
+    killShotQuestion: text.killShotQuestion.trim(),
+    oneLineVerdict: text.oneLineVerdict.trim(),
   };
 }
 
-function requiredField(fields: RoleFields, key: string): string | null {
-  const value = fields[key];
-  if (typeof value !== "string" || !value.trim()) return null;
-  return value.trim();
-}
+const COMPETITOR_TEXT_FIELDS = [
+  ["incumbent", "incumbent"],
+  ["crushPlan", "crush_plan"],
+  ["weakMoat", "weak_moat"],
+  ["copyabilityRisk", "copyability_risk"],
+  ["distributionDisadvantage", "distribution_disadvantage"],
+  ["dangerousMove", "dangerous_move"],
+  ["founderQuestion", "founder_question"],
+  ["verdict", "verdict"],
+] as const;
 
-function parseCompetitor(fields: RoleFields, positionLabel: string): CompetitorScorecard | null {
+function parseCompetitor(fields: RoleFields, positionLabel: string): CompetitorScorecard | ParseResult {
   const threatScore = fields.threatScore;
   const stance = fields.stance;
-  if (
-    typeof threatScore !== "number" ||
-    !Number.isInteger(threatScore) ||
-    threatScore < 0 ||
-    threatScore > 10
-  ) {
-    return null;
+  if (typeof threatScore !== "number") {
+    return invalid(
+      `threatScore must be a number; received ${shown(threatScore)}.`,
+      "competitor.threat_score.not_number",
+    );
   }
-  if (typeof stance !== "string" || !isCompetitorStance(stance) || positionLabel !== stance) {
-    return null;
+  if (!Number.isInteger(threatScore)) {
+    return invalid(
+      `threatScore must be an integer from 0 to 10; received ${shown(threatScore)}.`,
+      "competitor.threat_score.not_integer",
+    );
   }
-  const incumbent = requiredField(fields, "incumbent");
-  const crushPlan = requiredField(fields, "crushPlan");
-  const weakMoat = requiredField(fields, "weakMoat");
-  const copyabilityRisk = requiredField(fields, "copyabilityRisk");
-  const distributionDisadvantage = requiredField(fields, "distributionDisadvantage");
-  const dangerousMove = requiredField(fields, "dangerousMove");
-  const founderQuestion = requiredField(fields, "founderQuestion");
-  const verdict = requiredField(fields, "verdict");
-  if (
-    !incumbent ||
-    !crushPlan ||
-    !weakMoat ||
-    !copyabilityRisk ||
-    !distributionDisadvantage ||
-    !dangerousMove ||
-    !founderQuestion ||
-    !verdict ||
-    !founderQuestion.includes("?")
-  ) {
-    return null;
+  if (threatScore < 0 || threatScore > 10) {
+    return invalid(
+      `threatScore must be an integer from 0 to 10; received ${shown(threatScore)}.`,
+      "competitor.threat_score.out_of_range",
+    );
+  }
+  if (typeof stance !== "string") {
+    return invalid(`stance must be a string; received ${shown(stance)}.`, "competitor.stance.not_string");
+  }
+  if (!isCompetitorStance(stance)) {
+    return invalid(
+      `stance must be NOT_A_THREAT, COPYABLE_FEATURE, or REAL_WEDGE; received ${shown(stance)}.`,
+      "competitor.stance.invalid",
+    );
+  }
+  if (positionLabel !== stance) {
+    return invalid(
+      `stance must match positionLabel; stance is ${shown(stance)} and positionLabel is ${shown(positionLabel)}.`,
+      "competitor.stance.mismatch",
+    );
+  }
+  const text: Record<(typeof COMPETITOR_TEXT_FIELDS)[number][0], string> = {
+    incumbent: "",
+    crushPlan: "",
+    weakMoat: "",
+    copyabilityRisk: "",
+    distributionDisadvantage: "",
+    dangerousMove: "",
+    founderQuestion: "",
+    verdict: "",
+  };
+  for (const [field, code] of COMPETITOR_TEXT_FIELDS) {
+    const value = fields[field];
+    if (typeof value !== "string" || !value.trim()) {
+      return invalid(
+        `${field} is missing or blank; received ${shown(value)}.`,
+        `competitor.${code}.missing`,
+      );
+    }
+    text[field] = value.trim();
+  }
+  if (!text.founderQuestion.includes("?")) {
+    return invalid(
+      `founderQuestion must include "?"; received ${shown(text.founderQuestion)}.`,
+      "competitor.founder_question.missing_question_mark",
+    );
   }
   return {
     threatScore,
     stance,
-    incumbent,
-    crushPlan,
-    weakMoat,
-    copyabilityRisk,
-    distributionDisadvantage,
-    dangerousMove,
-    founderQuestion,
-    verdict,
+    incumbent: text.incumbent,
+    crushPlan: text.crushPlan,
+    weakMoat: text.weakMoat,
+    copyabilityRisk: text.copyabilityRisk,
+    distributionDisadvantage: text.distributionDisadvantage,
+    dangerousMove: text.dangerousMove,
+    founderQuestion: text.founderQuestion,
+    verdict: text.verdict,
   };
 }
 
@@ -505,21 +578,15 @@ export function parseContribution(
   }
 
   if (role === "vc" && (stage === "assessment" || stage === "rebuttal")) {
-    vc = parseVc(fields, positionLabel);
-    if (!vc) {
-      return invalid(
-        "VC responses require a 0-100 score, INVEST, MAYBE, or PASS, plus market size, distribution, and defensibility. MAYBE is not Pivot.",
-      );
-    }
+    const parsedVc = parseVc(fields, positionLabel);
+    if ("ok" in parsedVc) return parsedVc;
+    vc = parsedVc;
   }
 
   if (role === "competitor" && (stage === "assessment" || stage === "rebuttal")) {
-    competitor = parseCompetitor(fields, positionLabel);
-    if (!competitor) {
-      return invalid(
-        "Competitor responses require a 0-10 threat score and NOT_A_THREAT, COPYABLE_FEATURE, or REAL_WEDGE.",
-      );
-    }
+    const parsedCompetitor = parseCompetitor(fields, positionLabel);
+    if ("ok" in parsedCompetitor) return parsedCompetitor;
+    competitor = parsedCompetitor;
   }
 
   if (role === "red_team" && stage === "challenge") {

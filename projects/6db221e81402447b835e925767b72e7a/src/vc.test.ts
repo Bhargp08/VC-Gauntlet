@@ -1,8 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { Readable } from "node:stream";
+import { afterEach, describe, expect, it } from "vitest";
 import { validateBrief } from "./brief";
 import { createRoleRegistry, parseContribution, SPECIALIST_ROLES } from "./contract";
 import { addFounderInput, beginTurn, completeTurn, createRun, retryTurn, type DebateRun } from "./debate";
 import { buildGenerationPrompt, type ModelClient } from "./provider";
+import { handleDebateApi, storeRun } from "./server";
 import { VC_INSTRUCTIONS, registerVcAgent, runVcTurn } from "./vc";
 
 function newRun(): DebateRun {
@@ -191,6 +193,14 @@ describe("VC opening", () => {
       expect(parseContribution("vc", "assessment", raw).ok).toBe(false);
     }
   });
+
+  it("still accepts integer scores at both bounds", () => {
+    for (const score of [0, 100]) {
+      const parsed = parseContribution("vc", "assessment", vcJson(score === 100 ? "INVEST" : "PASS", score));
+      expect(parsed.ok).toBe(true);
+      if (parsed.ok) expect(parsed.value.vc?.score).toBe(score);
+    }
+  });
 });
 
 describe("VC rebuttal", () => {
@@ -312,6 +322,138 @@ describe("VC failure recovery", () => {
       const again = await runVcTurn(retried.value, client(vcJson("MAYBE", 50)), registry());
       expect(again.ok).toBe(true);
       expect(again.value.messages).toHaveLength(1);
+    }
+  });
+});
+
+function withVc(
+  position: "INVEST" | "MAYBE" | "PASS",
+  score: number,
+  patch: (payload: { positionLabel: string; fields: Record<string, unknown> }) => void,
+) {
+  const payload = JSON.parse(vcJson(position, score)) as {
+    positionLabel: string;
+    fields: Record<string, unknown>;
+  };
+  patch(payload);
+  return JSON.stringify(payload);
+}
+
+const savedKey = process.env.OPENAI_API_KEY;
+afterEach(() => {
+  process.env.OPENAI_API_KEY = savedKey;
+  delete process.env.OPENAI_BASE_URL;
+});
+
+describe("VC hard-validation reasons", () => {
+  const textFields: Array<[string, string]> = [
+    ["strongestInvestmentCase", "strongest_investment_case"],
+    ["biggestFundabilityRisk", "biggest_fundability_risk"],
+    ["marketSizeConcern", "market_size_concern"],
+    ["first100Users", "first_100_users"],
+    ["defensibilityConcern", "defensibility_concern"],
+    ["killShotQuestion", "kill_shot_question"],
+    ["oneLineVerdict", "one_line_verdict"],
+  ];
+  const cases: Array<{ reason: string; raw: string; includes: string[] }> = [
+    {
+      reason: "vc.score.not_number",
+      raw: withVc("MAYBE", 50, (payload) => {
+        payload.fields.score = "50";
+      }),
+      includes: ["score", "number", '"50"'],
+    },
+    {
+      reason: "vc.score.not_integer",
+      raw: vcJson("MAYBE", 50.5),
+      includes: ["score", "integer", "50.5"],
+    },
+    {
+      reason: "vc.score.out_of_range",
+      raw: vcJson("MAYBE", 101),
+      includes: ["score", "0 to 100", "101"],
+    },
+    {
+      reason: "vc.investment_position.not_string",
+      raw: withVc("MAYBE", 50, (payload) => {
+        payload.fields.investmentPosition = 1;
+      }),
+      includes: ["investmentPosition", "string", "1"],
+    },
+    {
+      reason: "vc.investment_position.invalid",
+      raw: withVc("MAYBE", 50, (payload) => {
+        payload.fields.investmentPosition = "HOLD";
+        payload.positionLabel = "HOLD";
+      }),
+      includes: ["investmentPosition", "HOLD"],
+    },
+    {
+      reason: "vc.position_label.mismatch",
+      raw: withVc("MAYBE", 50, (payload) => {
+        payload.positionLabel = "PASS";
+      }),
+      includes: ["investmentPosition", "positionLabel", "MAYBE", "PASS"],
+    },
+    ...textFields.map(([field, code]) => ({
+      reason: `vc.${code}.not_string`,
+      raw: withVc("MAYBE", 50, (payload) => {
+        payload.fields[field] = 4;
+      }),
+      includes: [field, "string", "4"],
+    })),
+    ...textFields.map(([field, code]) => ({
+      reason: `vc.${code}.blank`,
+      raw: withVc("MAYBE", 50, (payload) => {
+        payload.fields[field] = "  ";
+      }),
+      includes: [field, "blank", '"  "'],
+    })),
+  ];
+
+  it.each(cases)("$reason names the field and offending value", (item) => {
+    const parsed = parseContribution("vc", "assessment", item.raw);
+    expect(parsed.ok).toBe(false);
+    if (parsed.ok) return;
+    expect(parsed.error.code).toBe("invalid_response");
+    expect(parsed.error.reason).toBe(item.reason);
+    expect(parsed.error.message.startsWith(`${item.reason}:`)).toBe(true);
+    for (const part of item.includes) expect(parsed.error.message).toContain(part);
+  });
+
+  it("stores the exact score reason on the run failure and API error", async () => {
+    const raw = vcJson("MAYBE", 50.5);
+    const turn = await runVcTurn(newRun(), client(raw), registry());
+    expect(turn.ok).toBe(false);
+    if (turn.ok) return;
+    expect(turn.value.failure?.message).toBe(turn.error.message);
+    expect(turn.value.failure?.message).toContain("vc.score.not_integer");
+    expect(turn.value.messages).toHaveLength(0);
+
+    process.env.OPENAI_API_KEY = "test-key";
+    process.env.OPENAI_BASE_URL = "https://example.test/v1";
+    const original = globalThis.fetch;
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify({ choices: [{ message: { content: raw } }] }), { status: 200 });
+    try {
+      const run = newRun();
+      storeRun(run);
+      const req = Object.assign(Readable.from([JSON.stringify({ runId: run.id })]), {
+        url: "/api/debate/advance",
+        method: "POST",
+      });
+      let text = "";
+      const res = { statusCode: 200, setHeader() {}, end(value: string) { text = value; } };
+      await handleDebateApi(req as never, res as never);
+      const body = JSON.parse(text) as { error?: string; run?: { failure?: { message?: string } } };
+      expect(res.statusCode).toBe(502);
+      expect(body.error).toBe(turn.error.message);
+      expect(body.run?.failure?.message).toBe(turn.error.message);
+      expect(body.error).toContain("score");
+      expect(body.error).toContain("integer");
+      expect(body.error).toContain("50.5");
+    } finally {
+      globalThis.fetch = original;
     }
   });
 });
