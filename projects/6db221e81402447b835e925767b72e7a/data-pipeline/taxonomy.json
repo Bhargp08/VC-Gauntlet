@@ -1,0 +1,72 @@
+[
+  {
+    "tag": "no market need",
+    "tag_type": "root",
+    "description": "Customers did not have a sufficiently important problem or demand for the offering."
+  },
+  {
+    "tag": "poor PMF",
+    "tag_type": "root",
+    "description": "The product failed to fit the needs of its intended market despite a potential underlying need."
+  },
+  {
+    "tag": "bad timing",
+    "tag_type": "root",
+    "description": "The offering arrived before market readiness or after its viable opportunity had passed."
+  },
+  {
+    "tag": "broken unit economics",
+    "tag_type": "root",
+    "description": "Revenue per customer or unit could not sustainably cover the associated acquisition and delivery costs."
+  },
+  {
+    "tag": "team/co-founder conflict",
+    "tag_type": "root",
+    "description": "Conflict within the team or between co-founders impaired execution or governance."
+  },
+  {
+    "tag": "ran out of capital",
+    "tag_type": "final",
+    "description": "Available cash or financing was exhausted, ending the company's ability to continue operating."
+  },
+  {
+    "tag": "lost to competition",
+    "tag_type": "root",
+    "description": "Competitive pressure undermined differentiation, distribution, pricing, or customer retention."
+  },
+  {
+    "tag": "lost to competition",
+    "tag_type": "final",
+    "description": "A documented competitive defeat was the terminal event that ended the business."
+  },
+  {
+    "tag": "regulatory/legal",
+    "tag_type": "root",
+    "description": "Regulatory requirements, legal exposure, or compliance barriers undermined the business's viability."
+  },
+  {
+    "tag": "regulatory/legal",
+    "tag_type": "final",
+    "description": "A legal ruling, regulatory action, or loss of permission to operate directly ended the business."
+  },
+  {
+    "tag": "pivot-without-traction",
+    "tag_type": "root",
+    "description": "Changes in product or market direction failed to establish sustained customer traction."
+  },
+  {
+    "tag": "pivot-without-traction",
+    "tag_type": "final",
+    "description": "The final pivot failed to gain traction and was followed by the business ending."
+  },
+  {
+    "tag": "other",
+    "tag_type": "root",
+    "description": "A documented underlying cause falls outside the named root-cause categories; retain its specific evidence."
+  },
+  {
+    "tag": "other",
+    "tag_type": "final",
+    "description": "A documented terminal event falls outside the named final-event categories; retain its specific evidence."
+  }
+]

@@ -1,0 +1,74 @@
+-- Enable this on every importer/reader connection, before any transaction.
+PRAGMA foreign_keys = ON;
+
+BEGIN;
+
+CREATE TABLE companies (
+    id TEXT NOT NULL PRIMARY KEY,
+    name TEXT NOT NULL,
+    name_normalized TEXT NOT NULL,
+    industry TEXT,
+    business_model TEXT,
+    country TEXT,
+    founded_year INTEGER,
+    dissolved_year INTEGER,
+    last_funding_year INTEGER,
+    total_funding_usd REAL CHECK (total_funding_usd >= 0),
+    status TEXT NOT NULL DEFAULT 'unknown'
+        CHECK (status IN ('operating', 'closed', 'acquired', 'unknown')),
+    status_source TEXT,
+    status_checked_at TEXT,
+    company_scale TEXT NOT NULL DEFAULT 'unknown'
+        CHECK (company_scale IN ('startup', 'smb', 'public', 'enterprise', 'unknown')),
+    source_dataset TEXT NOT NULL,
+    CHECK (dissolved_year >= founded_year),
+    UNIQUE (name_normalized, founded_year)
+);
+
+CREATE TABLE external_ids (
+    company_id TEXT NOT NULL REFERENCES companies(id),
+    source_dataset TEXT NOT NULL,
+    native_id TEXT NOT NULL,
+    PRIMARY KEY (source_dataset, native_id)
+);
+
+CREATE INDEX external_ids_company_id ON external_ids(company_id);
+
+CREATE TABLE taxonomy (
+    tag TEXT NOT NULL,
+    tag_type TEXT NOT NULL CHECK (tag_type IN ('root', 'final')),
+    description TEXT NOT NULL CHECK (length(trim(description)) > 0),
+    PRIMARY KEY (tag, tag_type)
+);
+
+CREATE TABLE failure_tags (
+    company_id TEXT NOT NULL REFERENCES companies(id),
+    tag TEXT NOT NULL,
+    tag_type TEXT NOT NULL CHECK (tag_type IN ('root', 'final')),
+    confidence REAL CHECK (confidence BETWEEN 0 AND 1),
+    source_quote TEXT,
+    source_url TEXT,
+    extracted_by TEXT,
+    FOREIGN KEY (tag, tag_type) REFERENCES taxonomy(tag, tag_type)
+);
+
+CREATE INDEX failure_tags_company_id ON failure_tags(company_id);
+
+CREATE TABLE provenance (
+    company_id TEXT NOT NULL REFERENCES companies(id),
+    field TEXT NOT NULL,
+    source_dataset TEXT NOT NULL,
+    fetched_at TEXT NOT NULL,
+    PRIMARY KEY (company_id, field)
+);
+
+CREATE TABLE macro_rates (
+    industry TEXT NOT NULL,
+    firm_age_years INTEGER NOT NULL,
+    pct_survived REAL NOT NULL CHECK (pct_survived BETWEEN 0 AND 100),
+    sample_year INTEGER NOT NULL,
+    source TEXT NOT NULL,
+    PRIMARY KEY (industry, firm_age_years, sample_year, source)
+);
+
+COMMIT;
