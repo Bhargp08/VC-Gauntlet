@@ -353,3 +353,118 @@ exact name/year match; external IDs remain stable. This PR does not migrate
 existing identities or perform fuzzy reconciliation. No existing status write
 is made by Form D, so preserving YC priority does not depend on calling a
 precedence helper.
+
+## Wikidata business importer — Issue #17
+
+Delivered `scripts/ingest_wikidata.ts` and nine offline Node tests. No dependency,
+SQL schema, app UI, API, scheduling, or taxonomy changes were required.
+
+Run from the project directory with Node 24 (native TypeScript and `node:sqlite`):
+
+```bash
+WIKIDATA_USER_AGENT='YourImporter/1.0 (your contact URL or email)' node data-pipeline/scripts/ingest_wikidata.ts
+node --test data-pipeline/scripts/ingest_wikidata.test.ts
+```
+
+The UA must be set before any request or database creation. The default output
+is `data-pipeline/outcomes.db`, initialized from `schema.sql` when missing.
+Every database connection enables foreign keys before transactions. Company,
+external-ID and provenance writes commit together per entity. No database or raw
+fixtures are committed.
+
+### Query plan and request handling
+
+1. Fetch distinct subclasses of business `Q4830453` via `P279*`.
+2. Fetch descendants of excluded hotel `Q27686`, restaurant `Q11707`,
+   [pub `Q212198`](https://www.wikidata.org/wiki/Q212198), and
+   [shop/store `Q213441`](https://www.wikidata.org/wiki/Q213441). These four
+   roots live in `EXCLUDED_CLASSES`. Remove excluded classes from discovery.
+3. Query direct `P31` instances with truthy `P571` in batches of 32 classes,
+   using 500-entity pages ordered by URI and a URI cursor. This is finite
+   dataset pagination, not a change-detection loop. Exhausted discovery queries
+   split class batches; a single class reduces its page size down to one before
+   declaring the batch failed.
+4. Fetch details for 50 QIDs at a time, using independent UNION branches for
+   inception, dissolution, industry, country, employees, market cap and exchange.
+   Missing branches yield no value and become NULL. UNION prevents property
+   cross-products, and all statements for each entity arrive together rather
+   than being split across binding-row pages. Use best-rank inception,
+   dissolution and employee statements, and employee point-in-time qualifiers.
+   A detail query also checks excluded class ancestry, catching entities typed
+   both as a business and as a venue. QIDs are processed once per run.
+
+Requests are sequential POSTs with the supplied User-Agent and a 55-second
+client deadline. There are at most four attempts per query, with exponential
+backoff after failures. A 429 waits at least Retry-After (seconds or HTTP date).
+5xx/timeouts retry; permanent HTTP errors fail immediately. Exhausted detail
+batches split down to individual QIDs. Irrecoverable batches are logged with
+classes and QIDs/cursor, remaining batches continue, and the final exit is
+non-zero. Already committed entities survive; a manual rerun fills gaps.
+
+### Mapping, matching and source protection
+
+English labels are required. Inception needs precision >= 9; use the earliest
+best-rank precise year. Coarse-only inception or missing names skip an entity.
+Industry selects the lowest numeric QID with an English label. Countries use
+supplied ISO alpha-3 codes. Dissolution also requires year precision and must
+not precede the founding year; invalid years are logged and omitted.
+
+Exchange or market cap implies public scale. Otherwise use the latest dated
+employee statement (largest value to break ties); if none is dated, use the
+largest supplied count. At least 1,000 employees means enterprise; fewer means
+smb; absent values mean unknown. Never infer startup or replace a known scale.
+
+The shared normalizer is reused verbatim from the Kaggle branch. The YC
+`status_precedence.ts` helper retains its existing `canWriteStatus` API and
+exports its rank lookup. Ranking adds the future SEC public placeholder:
+`yc_directory > sec_edgar_public > kaggle_crunchbase = wikidata > sec_edgar_formd`.
+The Wikidata importer applies stricter writes: never overwrite YC/SEC public,
+including their unknown statuses, and never overwrite an equal-rank known
+status. Dissolution conflicts are counted. Valid dissolution may close an
+unknown or lower-ranked status; otherwise new companies get unknown.
+
+Match QID first, then exact normalized name + known founding year, otherwise
+UUID v4. A different-QID name/year collision creates a separate NULL-year row.
+Updates that collide with a unique name/year pair are skipped. Refresh
+Wikidata-owned facts, fill other sources' NULL fields, preserve creator source
+and other sources' names, and upsert provenance for each written column.
+Unchanged fields, status timestamps and provenance timestamps are left alone,
+so unchanged reruns preserve the database byte-for-byte. `fetched_at` records
+when the field was actually written, rather than every observation.
+
+Exact matching cannot resolve aliases, transliterations, name changes or
+uncertain years across datasets. NULL-year collision rows can remain separate;
+this importer does not implement fuzzy matching or reconciliation. Extending
+the helper here protects this importer's writes; other sessions retain
+responsibility for adopting their own status policies.
+
+### Verification
+
+- Nine offline tests passed with plain `node --test`: duplicate QIDs across
+  classes, precision filtering, absent English labels, invalid dissolution,
+  deterministic industry/country, latest employees and scale, status precedence
+  (including protected unknown YC), different-QID and update collisions,
+  field ownership/provenance, byte-identical reruns at later timestamps,
+  sequential UA requests, Retry-After seconds/dates, 5xx/timeouts and retry
+  exhaustion, adaptive splitting, non-zero failure propagation, CLI fail-fast,
+  missing database creation and transaction rollback.
+- Existing Kaggle and YC branch suites also passed all 12 tests against the
+  reused helpers in an isolated temporary directory; no other importer code
+  was added to this branch.
+- One live WDQS detail query for Apple `Q312` succeeded in one request, returning
+  13 bindings including inception precision and employee dates. No database was
+  written by the live smoke check. A full production sweep was not run.
+- `schema.sql` is unchanged; `git diff --check` passes. Continuum and the project-local
+  TypeScript toolchain are unavailable; direct shared-helper inspection,
+  native Node execution and the focused tests provide local validation.
+
+This script is isolated from the frontend and API, so no preview or UI visual
+was needed. The full sweep's duration and throughput remain unbenchmarked.
+
+### Form D merge verification
+
+Integrated the subsequent Wikidata merge, preserved every importer report, and
+retained the common normalization policy and extended status-precedence helper.
+All **35** company-importer tests pass (Form D, Kaggle, YC, Wikidata), standalone
+Form D strict TypeScript checking passes, and the production application build
+passes. No importer logic changes were needed during this reconciliation.

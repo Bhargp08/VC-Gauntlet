@@ -10,13 +10,14 @@ Shared helpers under `data-pipeline/scripts/lib`:
 
 - `normalize.ts`: `normalizeName(name)` collapses whitespace, lowercases,
   collapses punctuation to spaces, and strips repeated trailing legal suffixes,
-  including dotted LLC/LP. All three importers use this exact policy.
+  including dotted LLC/LP. All company importers reuse this exact policy.
   Older persisted names normalized with interior punctuation may not match the
   current policy; native IDs still resolve them. No fuzzy matching or identity
   migration is performed by Form D.
   Reuse this exact helper for all name/year matching; unknown years never match.
 - `status_precedence.ts`: `canWriteStatus(currentSource, incomingSource)` gives
-  YC priority over Kaggle/Wikidata, then Form D, then unrecognized/no source.
+  YC priority over SEC public, then Kaggle/Wikidata, then Form D, then
+  unrecognized/no source. It also exports `rank` for stricter source policies.
   Consult it even when the existing status is unknown. It guards only callers;
   direct SQL is not protected by a database trigger.
 
