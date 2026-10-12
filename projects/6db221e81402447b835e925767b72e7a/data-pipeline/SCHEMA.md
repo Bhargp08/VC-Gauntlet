@@ -131,6 +131,33 @@ foreign key. It is not a scale/category split: all companies still live in
 `companies`, regardless of `company_scale`. A population survival rate is not
 evidence for an individual company's status or failure reason.
 
+The `bls_bed_table7` source measures **establishments** (business locations),
+not firms. For this source, `sample_year` is the opening-year cohort and
+`firm_age_years` is years since that cohort opened, despite the column name.
+`industry` is the published sector name; `pct_survived` is survival since birth.
+The loader uses all 20 files at
+`https://www.bls.gov/bdm/us_age_naics_{NN}_table7.txt`, listed on the
+[BLS establishment age page](https://www.bls.gov/bdm/bdmage.htm).
+It does not match these population observations to companies.
+
+From the project directory, run with Node 24 (native TypeScript and SQLite):
+
+```bash
+node data-pipeline/scripts/load_macro_rates.ts
+node data-pipeline/scripts/load_macro_rates.ts --offline
+node --test data-pipeline/tests/load_macro_rates.test.mjs
+```
+
+Downloads use a descriptive User-Agent and are cached in `raw/bls/`.
+Offline mode never fetches. `--db PATH` and `--cache DIR` allow isolated runs;
+defaults are relative to the script, independent of the working directory.
+Each file commits independently. Missing or failed files are reported while
+others continue; any file failure sets a nonzero exit status. A failed online
+download never silently falls back to stale cache. Revisions update existing
+rates, and identical observations are left unchanged. Only the survival-since-
+birth column's `_`/`N` markers suppress a rate; a missing previous-year
+comparison does not suppress the valid age-zero observation.
+
 ## Taxonomy loading: post-mortem tagger handoff
 
 The later post-mortem tagger session must add a step at the start of its
