@@ -41,3 +41,17 @@ helper's equal-rank behavior; Wikidata uses the exported `rank` with its stricte
 policy: no overwrite of YC/SEC public even when unknown, and no equal-rank
 known-status overwrite. Do not assume the helper alone implements every
 importer's status policy. See `data-pipeline/BUILD_REPORT.md` for details.
+
+## Failure-tag verification
+
+Run `node data-pipeline/scripts/load_tags.ts --taxonomy-only` to seed every
+validated taxonomy pair before the manual draft exists. After Product tags,
+run the same command without `--taxonomy-only`. Tests:
+`node --test data-pipeline/scripts/load_tags.test.ts`.
+The loader defaults to ignored `raw/postmortems/sources.json` and
+`tags_draft.jsonl`. Manifest keys are safe lowercase hyphenated slugs; values
+are `{company_id, source_url}`. Draft `company` accepts a manifest slug or
+exact canonical name, resolving exactly one source entry. Local UUIDs are
+specific to the DB; rebuild source mappings after rebuilding that DB.
+Duplicate skips are separate from verification skips. Output samples represent
+only new inserts from that invocation. No database or raw corpus is committed.
