@@ -13,7 +13,8 @@ Shared helpers under `data-pipeline/scripts/lib`:
   Interior punctuation is preserved to match established Kaggle identities.
   Reuse this exact helper for all name/year matching; unknown years never match.
 - `status_precedence.ts`: `canWriteStatus(currentSource, incomingSource)` gives
-  YC priority over Kaggle/Wikidata, then Form D, then unrecognized/no source.
+  YC priority over SEC public, then Kaggle/Wikidata, then Form D, then
+  unrecognized/no source. It also exports `rank` for stricter source policies.
   Consult it even when the existing status is unknown. It guards only callers;
   direct SQL is not protected by a database trigger.
 
