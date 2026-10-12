@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import { normalizeName } from './lib/normalize.ts';
+import { ingestDirectory } from './ingest_yc.ts';
 import { collectLatest, discoverQuarters, filingDate, ingest, newStats, readFilings, readZip, requireUserAgent, secClient, SOURCE, type Filing } from './ingest_formd.ts';
 
 function database() {
@@ -178,4 +179,21 @@ test('redirects retain SEC header and throttle each hop; foreign redirects fail 
   assert.equal(calls, 2); assert.equal(time, 250);
   const foreign = secClient('Organization contact@example.com', (async () => new Response(null, { status: 302, headers: { location: 'https://other.example/' } })) as typeof fetch);
   await assert.rejects(foreign('https://www.sec.gov/old'), /leaves www.sec.gov/);
+});
+
+test('Form D shares punctuation normalization with YC and preserves its status attribution', () => {
+  const db = database();
+  try {
+    ingestDirectory(db, [{ id: 1, name: 'A & B Company', batch: 'Winter 2014', status: 'Active', industry: 'B2B' }], '2026-01-01T00:00:00.000Z', () => {});
+    const before = db.prepare('SELECT * FROM companies').get()!;
+    const latest = new Map<string, Filing>();
+    collectLatest(latest, [filing({ name: 'A & B L.P.', foundedYear: 2014 })]);
+    const stats = newStats(); ingest(db, latest, stats);
+    const after = db.prepare('SELECT * FROM companies').get()!;
+    assert.equal(stats.matchedByName, 1); assert.equal(stats.companiesCreated, 0);
+    for (const field of ['id', 'name', 'name_normalized', 'status', 'status_source', 'status_checked_at', 'source_dataset', 'industry']) assert.equal(after[field], before[field]);
+    assert.equal(after.total_funding_usd, 10);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM external_ids').get()!.n, 2);
+    assert.equal(db.prepare('SELECT source_dataset FROM provenance WHERE field=?').get('status')!.source_dataset, 'yc_directory');
+  } finally { db.close(); }
 });

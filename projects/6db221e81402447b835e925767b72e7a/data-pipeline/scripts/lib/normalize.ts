@@ -4,6 +4,6 @@ export function normalizeName(name: string): string {
     .replace(/\b(l\s*\.\s*l\s*\.\s*c|l\s*\.\s*p)\b\.?/gu, match => match.replace(/[.\s]/gu, ''))
     .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .trim()
-    .replace(/(?:\s+(?:inc|incorporated|llc|corp|corporation|co|ltd|limited|lp|plc))+$/u, '')
+    .replace(/(?:\s+(?:inc|incorporated|llc|corp|corporation|company|co|ltd|limited|lp|plc))+$/u, '')
     .trim();
 }
