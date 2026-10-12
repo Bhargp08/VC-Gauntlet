@@ -1,0 +1,29 @@
+# Outcomes importer contracts
+
+The outcomes pipeline lives under
+`projects/6db221e81402447b835e925767b72e7a/data-pipeline` and is independent of
+the debate frontend/API. Importers use Node 24 native TypeScript and node:sqlite.
+Enable foreign keys on every connection before starting transactions. Preserve
+schema.sql and source-independent UUID v4 canonical IDs.
+
+Shared helpers under `data-pipeline/scripts/lib`:
+
+- `normalize.ts`: `normalizeName(name)` collapses whitespace, lowercases,
+  and strips trailing legal suffixes and their comma/period delimiters.
+  Interior punctuation is preserved to match established Kaggle identities.
+  Reuse this exact helper for all name/year matching; unknown years never match.
+- `status_precedence.ts`: `canWriteStatus(currentSource, incomingSource)` gives
+  YC priority over Kaggle/Wikidata, then Form D, then unrecognized/no source.
+  Consult it even when the existing status is unknown. It guards only callers;
+  direct SQL is not protected by a database trigger.
+
+YC is tracked by numeric ID, not slug. Another YC ID claiming the same known
+name/year is stored separately with NULL year. Keep existing source_dataset.
+Unchanged imports must preserve status_checked_at and provenance fetched_at.
+
+Verified YC command/test from the project directory:
+
+```bash
+node data-pipeline/scripts/ingest_yc.ts
+node --test data-pipeline/scripts/ingest_yc.test.ts
+```
