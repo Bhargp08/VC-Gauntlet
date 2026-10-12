@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
-import { normalizeName } from './lib/normalize_name.ts';
+import { normalizeName } from './lib/normalize.ts';
 import { classify, detectChapter, extractItems, ingestCompanies, newCounts, parseFormIndex, SecClient, searchBankruptcies, loadCompany, main } from './ingest_edgar_public.ts';
 import type { CompanyEvidence, Filing } from './ingest_edgar_public.ts';
 const f = (form: string, date: string, extra: Partial<Filing> = {}): Filing => ({ cik: '1', form, date, accession: form+date, url: 'https://example.test/'+form+date, ...extra });

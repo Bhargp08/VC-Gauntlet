@@ -217,6 +217,143 @@ that later Kaggle ingestion links by that shared name/year policy without
 overwriting even an unknown YC status or its checked timestamp. The live
 6,288-record no-op verification passed again after reconciliation.
 
+## SEC Form D importer — FormD Ingest
+
+Implemented `scripts/ingest_formd.ts` for [FormD Ingest](https://app.party.build/issues/14),
+with reusable `scripts/lib/normalize.ts` and focused Node tests. No schema or npm
+dependency changes. Uses Node's built-in SQLite, fetch, and ZIP/deflate support.
+Verified with Node 24.21.0; use Node 24+ for plain TypeScript execution.
+
+### Run
+
+From `projects/6db221e81402447b835e925767b72e7a`:
+
+```bash
+export SEC_USER_AGENT='Your Organization your-contact@example.com'
+node data-pipeline/scripts/ingest_formd.ts
+node --test data-pipeline/scripts/ingest_formd.test.ts
+```
+
+The header must name an organization and contact email; a missing or malformed
+value fails before any network, cache, or database access. The example must be
+replaced with your real contact. Optional `--db <path>` and `--raw-dir <path>`
+select the database and download cache. A missing database is initialized using
+the unmodified `schema.sql`; existing databases must already contain that schema.
+
+For a single-quarter smoke test, use an explicit fresh disposable database:
+
+```bash
+node data-pipeline/scripts/ingest_formd.ts --quarter 2015q1 --db data-pipeline/raw/formd-smoke.db
+```
+
+`--quarter` refuses an existing database or the default `outcomes.db`, preventing
+partial-history recomputation from replacing full-history totals. Run without
+`--quarter` for normal ingestion and re-runs. All input is parsed before database
+writes; company changes, mappings, and attribution commit in one transaction.
+Foreign keys are enabled before transactions on each connection.
+
+### Source and calculation
+
+Read published ZIP links from the [SEC Form D Data Sets page](https://www.sec.gov/data-research/sec-markets-data/form-d-data-sets),
+from 2015 Q1 onward, without constructing ZIP URLs. Gaps in the quarter list fail
+the import instead of silently recomputing incomplete totals. Validated archives
+are cached under `raw/<year>q<quarter>_d.zip` (gitignored). Invalid archives fail
+rather than silently producing a partial aggregate; remove a bad cached archive
+and rerun to download it again.
+
+The [SEC access guidance](https://www.sec.gov/os/accessing-edgar-data) requires a
+descriptive User-Agent and caps requests at 10/second. This importer uses
+sequential requests, at least 250 ms between starts (at most 4/second), a 60-second
+request timeout, and at most three retries after a failure with exponential
+backoff and Retry-After support. Redirects stay on SEC's host and each hop is also
+throttled. There is no polling or schedule.
+
+The real TSVs use `TESTORLIVE=LIVE`, `SUBMISSIONTYPE=D` or `D/A`, and
+`FILING_DATE=YYYY-MM-DD HH:MM:SS`; this differs from the date representation in
+the SEC PDF. Dates retain filing time for ordering; equal timestamps use accession
+number as a deterministic tie-break. Only primary issuers and filings from 2015
+onward count. Skip the five specified fund/real-estate industry
+labels (Pooled Investment Fund, REITS and Finance, Commercial, Residential, Other
+Real Estate). Missing primary issuers, invalid identifiers/dates, empty names,
+and missing file numbers are logged separately; malformed tables fail the run.
+
+Each `FILE_NUM` contributes only its latest `TOTALAMOUNTSOLD`. Non-numeric and
+negative values contribute nothing; a company with no numeric amounts gets NULL
+rather than an invented zero. A newer non-numeric amendment never falls back to
+an older numeric amount. Totals are recomputed from all available 2015+ quarters,
+never incremented from stored totals. `last_funding_year` uses the latest filing
+date, including filings whose amounts are unknown. Multiple CIKs matching one
+canonical company contribute to one combined total.
+
+CIKs are stored as decimal strings without zero-padding. Match CIK external ID
+first, then exact normalized name plus a known incorporation year, otherwise
+insert a UUID v4 from `crypto.randomUUID()`. Normalization lowercases, collapses
+whitespace/punctuation and removes repeated trailing legal suffixes, including
+dotted LLC and LP. Existing company names and founding years are preserved.
+
+Existing status, status source/check time, original source dataset, industry and
+country are untouched. Scale changes only from `unknown` to `startup`. Each
+funding field is writable independently only if NULL or attributed to Form D;
+other sources' non-NULL values are preserved even without provenance. New rows
+have unknown status, startup scale, Form D source, and NULL status source.
+Provenance records each actual company field write with an ISO-8601 UTC timestamp;
+unchanged fields keep their existing attribution/timestamp. This preserves all
+stored values, including provenance timestamps, on identical reruns.
+
+### Verification
+
+- Focused synthetic tests cover scope/TSV joins, required headers, request rate,
+  bounded retries, redirects, normalization, exact matching and missing years,
+  UUIDs, new-row defaults, source protection, independent field eligibility,
+  amendments across quarters and within one day, shared-company CIK aggregation,
+  non-numeric amounts, unchanged reruns, ZIP integrity, and rollback/foreign keys.
+- Strict standalone TypeScript checking passes for importer and tests.
+- Real SEC 2015 Q1 ZIP downloaded once, then used from cache. Read **11,436**
+  filings: **4,094** in scope and **7,342** excluded (6,307 pooled investment funds,
+  317 other real estate, 250 commercial, 226 residential, 242 REITS and finance).
+  Latest filings represent **3,800** offerings and **3,504** companies.
+- The real-quarter rerun matched **3,504** by CIK, created/updated **zero**, and
+  retained identical snapshots of companies, external IDs, and provenance:
+  **3,504**, **3,504**, and **30,394** rows respectively.
+- An independent Python `zipfile`/CSV/SQLite calculation agreed on every real
+  company funding total and latest year. SQLite integrity returned `ok`; foreign
+  key check returned no violations. No live production database was modified.
+- Missing `SEC_USER_AGENT` was checked through the CLI and exits clearly with
+  code 1. Cached raw inputs and smoke databases remain gitignored.
+- Continuum is not installed in this worker, so direct importer tests and strict
+  type checking cover the changes. Full-history downloading was not run; the
+  live-quarter smoke test plus cross-quarter synthetic amendments cover ingestion.
+
+### Known limitations
+
+- Cross-source dedup is **exact normalized matching only**, without fuzzy matching.
+- Filers incorporated over five years ago often provide no year, so they cannot
+  name-match and may duplicate a company from another source. External-ID matching
+  still keeps re-runs idempotent.
+- Incorporation year may differ from another source's founding year.
+- Filings are self-reported. A Form D describes fundraising and never establishes
+  current operating/closed/acquired status; amounts sold are not verified receipts.
+- Published quarterly data is not a live feed. The importer has no scheduler.
+
+### Reconciliation before opening the Form D PR
+
+Integrated the merged Kaggle and YC importers and retained both build reports.
+All three importers use the shared normalization helper. It now follows the
+Form D spec's punctuation collapse and LP suffix rules, while retaining the
+existing `company` suffix support. The YC punctuation assertion was updated
+for this common policy; an integration test verifies Form D reuses the YC UUID
+and preserves YC status attribution. All **26** importer tests pass (14 Form D,
+4 Kaggle, 8 YC); standalone strict TypeScript checking and the application
+production build pass. Cached real 2015 Q1 verification still creates 3,504
+companies and leaves all values unchanged on rerun.
+
+Older stored `name_normalized` values containing interior punctuation were
+produced with the earlier Kaggle/YC policy. They may miss a new cross-source
+exact name/year match; external IDs remain stable. This PR does not migrate
+existing identities or perform fuzzy reconciliation. No existing status write
+is made by Form D, so preserving YC priority does not depend on calling a
+precedence helper.
+
 ## Wikidata business importer — Issue #17
 
 Delivered `scripts/ingest_wikidata.ts` and nine offline Node tests. No dependency,
@@ -324,10 +461,18 @@ responsibility for adopting their own status policies.
 This script is isolated from the frontend and API, so no preview or UI visual
 was needed. The full sweep's duration and throughput remain unbenchmarked.
 
+### Form D merge verification
+
+Integrated the subsequent Wikidata merge, preserved every importer report, and
+retained the common normalization policy and extended status-precedence helper.
+All **35** company-importer tests pass (Form D, Kaggle, YC, Wikidata), standalone
+Form D strict TypeScript checking passes, and the production application build
+passes. No importer logic changes were needed during this reconciliation.
+
 ## SEC EDGAR public outcomes importer (Issue #16)
 
-Delivered `scripts/ingest_edgar_public.ts`, shared exact name normalization in
-`scripts/lib/normalize_name.ts`, and standalone Node tests. No schema or app
+Delivered `scripts/ingest_edgar_public.ts`, reuse of shared exact name
+normalization in `scripts/lib/normalize.ts`, and standalone Node tests. No schema or app
 changes. Requires Node 24+ (native TypeScript stripping and `node:sqlite`);
 no additional runtime dependencies.
 
@@ -391,8 +536,8 @@ new external IDs use an unpadded numeric CIK. Multiple name candidates or
 inconsistent CIK mappings are logged with candidate IDs and skipped without
 writes. The shared normalization lowercases, collapses punctuation/whitespace,
 and removes repeated trailing legal suffixes, including dotted LLC/LP forms.
-The Form D implementation was not present on this branch; the shared module
-implements its pinned normalization policy for reuse.
+The merged Form D implementation supplies `scripts/lib/normalize.ts`; the
+public importer reuses it directly for consistent cross-source matching.
 
 Only unknown/operating or public-source-owned statuses can change. Another
 source's terminal status is preserved and logged; scale changes only from

@@ -1,4 +1,37 @@
-# Outcomes data pipeline
+# Outcomes data importers
+
+The outcomes pipeline lives at `projects/6db221e81402447b835e925767b72e7a/data-pipeline`.
+Use Node 24+ for plain `.ts` execution and built-in `node:sqlite`, without adding
+npm dependencies. Apply the existing schema and enable foreign keys before
+transactions. Importer IDs are persistent UUID v4; external IDs resolve before
+exact name plus known founding-year matching. NULL years never name-match.
+
+Form D supplies fundraising evidence, never company-status evidence. Its importer
+preserves existing status fields and other sources' funding provenance. The
+shared `scripts/lib/normalize.ts` exports `normalizeName`: lowercase, collapse
+punctuation/whitespace, remove repeated legal suffixes, including dotted LLC/LP.
+Other importers should reuse this helper for consistent exact matches.
+
+The real SEC quarterly tables use `TESTORLIVE` for LIVE/TEST, `SUBMISSIONTYPE` for
+D/D/A, and `FILING_DATE` with a time (`2015-03-31 17:28:10`). Preserve time when
+selecting the latest amendment. These were verified against 2015 Q1; the PDF
+uses a different date representation. Read actual quarter links from the SEC
+Form D datasets page; ZIP paths changed in 2026. `SEC_USER_AGENT` must contain
+an organization and contact email. Raw archives and smoke databases go in the
+ignored `raw/` directory. Use `--quarter` only with a fresh disposable `--db`;
+normal reruns must recompute the full history.
+
+Run focused Form D checks from the project directory:
+
+```bash
+node --test data-pipeline/scripts/ingest_formd.test.ts
+```
+
+`BUILD_REPORT.md` records source precedence, funding calculation, live-quarter
+verification, and exact-match/missing-year limitations. The pipeline has no web
+surface; running it does not require modifying the app or API.
+
+## Macro rates
 
 The pipeline lives in `projects/6db221e81402447b835e925767b72e7a/data-pipeline`.
 It is independent of the debate app; the app does not read `outcomes.db`.
@@ -29,7 +62,7 @@ SQLite database. Its standalone tests run with
 `EDGAR_LIVE_QUARTER=1` additionally checks 2023 Q1 source discovery and three
 sample filers, requiring SEC access and the user-agent environment variable.
 
-Shared Form D-spec normalization lives at `scripts/lib/normalize_name.ts`
+Shared Form D-spec normalization lives at `scripts/lib/normalize.ts`
 (export `normalizeName`). Public outcomes match CIK before unique name only;
 the earliest filing year is a coverage proxy and is never a matching key.
 See `data-pipeline/BUILD_REPORT.md` for source precedence and cache refresh.

@@ -3,7 +3,7 @@ import { access, mkdir, readFile, writeFile, rename } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import { normalizeName } from './lib/normalize_name.ts';
+import { normalizeName } from './lib/normalize.ts';
 
 const SOURCE = 'sec_edgar_public';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
