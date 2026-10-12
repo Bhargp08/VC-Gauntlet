@@ -1,8 +1,8 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { validateBrief } from "./brief";
 import { SPECIALIST_ROLES, createRoleRegistry, type RoleId } from "./contract";
-import { addFounderInput, beginTurn, completeTurn, createRun, failTurn, requestVerdict, retryTurn, type DebateResult, type DebateRun } from "./debate";
-import { generateContribution, providerStatus, readProviderConfig, createOpenAiClient, type ModelClient } from "./provider";
+import { addFounderInput, attachRejectionDebug, beginTurn, completeTurn, createRun, failTurn, publicDebateRun, requestVerdict, retryTurn, type DebateResult, type DebateRun, type RejectionDiagnostic } from "./debate";
+import { generateContribution, providerStatus, readProviderConfig, createOpenAiClient, withRepairPrompt, type ModelClient } from "./provider";
 import { generateRedTeamReview, redTeamRequestFromRun } from "./redTeam";
 import { ROLE_INSTRUCTIONS } from "./roles";
 import { registerVcAgent, runVcTurn } from "./vc";
@@ -19,12 +19,18 @@ registerCompetitorAgent(registry);
 registerChair(registry);
 
 export function storeRun(run: DebateRun) { runs.set(run.id, run); }
+export function inspectRun(id: string): DebateRun | undefined { return runs.get(id); }
 
 function send(res: ServerResponse, status: number, payload: unknown): true {
   res.statusCode = status;
   res.setHeader("content-type", "application/json");
-  res.end(JSON.stringify(payload));
+  res.end(JSON.stringify(redactPayload(payload)));
   return true;
+}
+
+function redactPayload(payload: unknown): unknown {
+  if (!record(payload) || !record(payload.run)) return payload;
+  return { ...payload, run: publicDebateRun(payload.run as unknown as DebateRun) };
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -67,6 +73,36 @@ async function generateTurn(current: DebateRun, locked: DebateRun, role: RoleId,
   return completeTurn(locked, generated.raw);
 }
 
+function watchingClient(client: ModelClient, sink: { raw?: string }): ModelClient {
+  return {
+    async complete(input) {
+      const raw = await client.complete(input);
+      sink.raw = raw;
+      return raw;
+    },
+  };
+}
+
+async function generateOnce(
+  current: DebateRun,
+  locked: DebateRun,
+  role: RoleId,
+  client: ModelClient,
+  rejections: RejectionDiagnostic[],
+): Promise<DebateResult> {
+  const sink: { raw?: string } = {};
+  const result = await generateTurn(current, locked, role, watchingClient(client, sink));
+  if (!result.ok && result.error.code === "invalid_response") {
+    rejections.push({
+      role,
+      stage: locked.lock?.stage ?? null,
+      reason: result.error.message,
+      raw: sink.raw ?? "",
+    });
+  }
+  return result;
+}
+
 async function executeTurn(run: DebateRun, role: RoleId, res: ServerResponse): Promise<true> {
   const started = beginTurn(run, role);
   if (!started.ok) return send(res, 409, { error: started.error.message, run: started.value });
@@ -77,12 +113,22 @@ async function executeTurn(run: DebateRun, role: RoleId, res: ServerResponse): P
     storeRun(failed);
     return send(res, 503, { error: config.error.message, run: failed });
   }
+  const client = createOpenAiClient(config.value);
+  const rejections: RejectionDiagnostic[] = [];
   let result: DebateResult;
   try {
-    result = await generateTurn(run, started.value, role, createOpenAiClient(config.value));
+    result = await generateOnce(run, started.value, role, client, rejections);
+    if (!result.ok && result.error.code === "invalid_response") {
+      const rejected = rejections[0];
+      const repairing = withRepairPrompt(client, { reason: rejected.reason, raw: rejected.raw });
+      result = await generateOnce(run, started.value, role, repairing, rejections);
+    }
   } catch {
-    const error = { code: "provider_failure" as const, message: "Generation failed. Retry this contribution." };
+    const error = { code: "provider_failure" as const, message: "Generation failed. Retry this contribution.", phase: started.value.phase, role };
     result = { ok: false, error, value: failTurn(started.value, error) };
+  }
+  if (!result.ok && rejections.length > 0) {
+    result = { ok: false, error: result.error, value: attachRejectionDebug(result.value, rejections) };
   }
   storeRun(result.value);
   return send(res, result.ok ? 200 : result.error.code === "incomplete_context" ? 409 : 502, result.ok ? { run: result.value } : { error: result.error.message, run: result.value });

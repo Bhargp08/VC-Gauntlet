@@ -242,7 +242,7 @@ describe("Chair API integration", () => {
         const res = { statusCode: 200, setHeader() {}, end(value: string) { responseBody = value; } };
         await handleDebateApi(req as never, res as never);
         const response = JSON.parse(responseBody) as { run: DebateRun };
-        expect(provider).toHaveBeenCalledTimes(1);
+        expect(provider).toHaveBeenCalledTimes(valid ? 1 : 2);
         expect(res.statusCode).toBe(valid ? 200 : 502);
         expect(response.run.lock).toBeNull();
         expect(response.run.messages.slice(0, run.messages.length)).toEqual(run.messages);
