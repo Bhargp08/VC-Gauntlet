@@ -24,3 +24,20 @@ not identify a cross-source match. Keep original `source_dataset` attribution.
 Kaggle preserves non-unknown statuses and all YC-attributed statuses, fills
 only NULL facts, and skips previously linked native IDs. See the pipeline
 build report for the exact dedup limitations and malformed-CSV policy.
+
+## Wikidata ingestion
+
+The Wikidata importer requires `WIKIDATA_USER_AGENT` with contact details.
+It queries WDQS sequentially, partitions classes and entities, and uses bounded
+failure retries. Run its nine offline tests from this project directory:
+
+```bash
+node --test data-pipeline/scripts/ingest_wikidata.test.ts
+```
+
+Shared status ranks are YC > SEC public > Kaggle = Wikidata > Form D. The SEC
+public rank is reserved for its importer. `canWriteStatus` retains the YC
+helper's equal-rank behavior; Wikidata uses the exported `rank` with its stricter
+policy: no overwrite of YC/SEC public even when unknown, and no equal-rank
+known-status overwrite. Do not assume the helper alone implements every
+importer's status policy. See `data-pipeline/BUILD_REPORT.md` for details.
