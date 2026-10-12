@@ -80,3 +80,66 @@ sqlite3 outcomes.db 'PRAGMA foreign_keys = ON; PRAGMA foreign_key_check; PRAGMA 
    normalization, format ISO-8601 timestamps, and apply source precedence when
    updating status and provenance. No importer or precedence policy is
    implemented by this schema-only foundation.
+
+## Kaggle Crunchbase importer
+
+Added `scripts/ingest_kaggle.ts` and the reusable
+`scripts/lib/normalize.ts` without changing the schema or adding dependencies.
+Run from the Venture Gauntlet project directory with Node 24:
+
+```bash
+node data-pipeline/scripts/ingest_kaggle.ts
+node data-pipeline/scripts/ingest_kaggle.ts investments_VC.csv
+node --test data-pipeline/scripts/ingest_kaggle.test.ts
+```
+
+Paths resolve relative to the script, independent of the operator's working
+directory. The optional argument is a basename in `raw/`, resolving multiple
+CSV candidates. Discovery and header validation happen before the database
+is opened. A missing database is initialized from `schema.sql` unchanged.
+The importer uses only local files and built-in Node modules, including SQLite;
+no network requests are made.
+
+Identity is a generated UUID v4, retained across sources. Matching uses the
+Kaggle permalink in `external_ids` first, then normalized name plus a known
+founding year. Rows with neither key are skipped. A row without a permalink
+can still be imported by name/year; no synthetic external ID is invented.
+Its later runs use the same match and Kaggle provenance to skip it. The issue's
+external-ID criterion is therefore fulfilled when a permalink is available.
+
+Shared normalization trims, lowercases, collapses whitespace, and repeatedly
+strips trailing Inc./Incorporated, LLC/L.L.C., Corp./Corporation,
+Ltd./Limited, Co./Company and PLC suffixes. Form D and YC can import this
+helper directly. Dedup remains **exact-match-only**: spelling differences,
+aliases, corrected names/years, and absent founding years may prevent
+cross-source matching. Two distinct companies with the same normalized
+name/year are treated as one by the existing schema; no fuzzy reconciliation
+is attempted.
+
+Existing source attribution, known status, and non-NULL facts are preserved.
+An unknown status attributed to YC is also protected. Other unknown statuses
+may take Kaggle's mapped value. Every written company column has provenance;
+status attribution and its check timestamp are written together when status
+is eligible. Missing numeric/date facts stay NULL, blank or `-` funding is
+never fabricated as zero, and invalid values reject the entire input row.
+An already linked permalink is skipped rather than refreshed.
+
+CSV parsing handles BOM, CRLF, quoted commas, escaped quotes and multiline
+fields. Bad quote syntax is skipped through the next physical newline;
+an unclosed quote at EOF conservatively discards its entire remaining record
+because later row boundaries cannot be inferred safely. Logs are JSON lines:
+each skip includes its physical starting line and reason, followed by a
+summary with source file, rows read, inserted, linked and skipped by reason.
+The CSV is read into memory; data changes use one transaction, so unexpected
+database errors roll back the run's company, external-ID and provenance writes.
+
+Verification: the four Node tests pass. They exercise the plain Node CLI,
+no-file/ambiguous-file/missing-header failures with no database writes, a
+17-row synthetic fixture (6 inserted, 11 skipped), malformed quoting and
+column counts, legal suffixes, duplicate identities, every status mapping,
+funding formatting, missing facts, UUIDs, provenance, foreign-key integrity,
+cross-source NULL filling and YC status protection. Both fixture and
+cross-source reruns leave the database **byte-for-byte identical** and report
+zero inserted/linked. Tests create and remove temporary input/database files;
+no fixtures are committed under `raw/`. No real operator CSV was supplied.
+Continuum is unavailable in this worker. No UI or API surface changed.
