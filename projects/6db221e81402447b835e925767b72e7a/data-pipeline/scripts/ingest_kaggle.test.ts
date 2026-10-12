@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, copyFileSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, copyFileSync, rmSync, existsSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -55,9 +55,18 @@ test('discovery and invalid headers write nothing; plain Node CLI resolves ambig
     mkdirSync(resolve(path, 'scripts/lib'), { recursive: true });
     copyFileSync(resolve(pipeline, 'scripts/ingest_kaggle.ts'), resolve(path, 'scripts/ingest_kaggle.ts'));
     copyFileSync(resolve(pipeline, 'scripts/lib/normalize.ts'), resolve(path, 'scripts/lib/normalize.ts'));
-    const cli = spawnSync(process.execPath, [resolve(path, 'scripts/ingest_kaggle.ts'), 'b.csv'], { cwd: tmpdir(), encoding: 'utf8' });
-    assert.equal(cli.status, 0, cli.stderr);
-    assert.equal(JSON.parse(cli.stdout.trim()).inserted, 1);
+    // Explicit directory alias reproduces macOS /tmp -> /private/tmp on Linux too.
+    const alias = resolve(path, 'linked');
+    symlinkSync(path, alias, 'dir');
+    for (const [index, directory] of [alias, path].entries()) {
+      const cli = spawnSync(process.execPath, [resolve(directory, 'scripts/ingest_kaggle.ts'), 'b.csv'], { cwd: tmpdir(), encoding: 'utf8' });
+      assert.equal(cli.status, 0, cli.stderr);
+      assert.ok(cli.stdout.trim(), `CLI must execute through ${directory}`);
+      const summary = JSON.parse(cli.stdout.trim().split('\n').at(-1)!);
+      assert.equal(summary.rows_read, 1);
+      assert.equal(summary.inserted, index === 0 ? 1 : 0);
+      assert.equal(summary.skipped, index === 0 ? 0 : 1);
+    }
   } finally { rmSync(path, { recursive: true, force: true }); }
 });
 
