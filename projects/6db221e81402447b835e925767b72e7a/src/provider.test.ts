@@ -136,6 +136,21 @@ describe("provider access", () => {
     });
   });
 
+  it("redacts an unlabelled echo of the configured API key", async () => {
+    const client = createOpenAiClient(
+      { apiKey: "secret-key", baseUrl: "https://example.test/v1", model: "test-model" },
+      async () => new Response(
+        JSON.stringify({ error: { message: "Provider diagnostic: secret-key was rejected. Echo: secret-key." } }),
+        { status: 401 },
+      ),
+    );
+
+    await expect(client.complete({ system: "system", user: "user" })).rejects.toMatchObject({
+      code: "provider_failure",
+      message: "The AI provider returned HTTP 401: Provider diagnostic: [redacted] was rejected. Echo: [redacted].",
+    });
+  });
+
   it("uses a status-only message for a non-JSON provider error", async () => {
     const client = createOpenAiClient(
       { apiKey: "secret-key", baseUrl: "https://example.test/v1", model: "test-model" },
