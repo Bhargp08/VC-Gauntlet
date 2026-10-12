@@ -16,6 +16,10 @@ paths relative to its own location. A filename argument is a basename inside
 `raw/`; without it exactly one `*.csv` must exist. Tests use temporary local
 fixtures, never real datasets or network requests.
 
+Kaggle's CLI entry-point guard compares `realpathSync` paths so invocation
+through a symlinked directory works (including macOS temporary directories).
+The existing CLI test exercises an explicit directory symlink on every run.
+
 Other importers should reuse `data-pipeline/scripts/lib/normalize.ts`'s
 `normalizeName`: trim, lowercase, collapse whitespace, strip repeated trailing
 legal suffixes. Use source native IDs first, then exact normalized name plus a
