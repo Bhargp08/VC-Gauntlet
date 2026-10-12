@@ -4,10 +4,12 @@ import { SPECIALIST_ROLES, type RoleId, type SpecialistRole } from "./contract";
 import {
   addFounderInput,
   beginTurn,
+  attachRejectionDebug,
   completeTurn,
   contextSnapshot,
   createRun,
   failTurn,
+  publicDebateRun,
   renderContext,
   requestVerdict,
   retryTurn,
@@ -173,6 +175,29 @@ describe("debate order and recovery", () => {
     expect(started.ok).toBe(true);
     if (!started.ok) return;
     expect(beginTurn(started.value, "vc").ok).toBe(false);
+  });
+
+  it("keeps a rejected attempt out of the transcript and the public run", () => {
+    const started = beginTurn(createRun(brief("Clinic intake copilot")), "competitor");
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+    const diagnosed = attachRejectionDebug(started.value, [{
+      role: "competitor",
+      stage: "assessment",
+      reason: "The model response was not valid JSON.",
+      raw: "SECRET_RAW",
+    }]);
+    expect(diagnosed.messages).toHaveLength(0);
+    expect(diagnosed.debug?.rejections[0]?.raw).toBe("SECRET_RAW");
+    const published = publicDebateRun(diagnosed);
+    expect("debug" in published).toBe(false);
+    expect(JSON.stringify(published)).not.toContain("SECRET_RAW");
+    const recovered = completeTurn(diagnosed, envelope("competitor"));
+    expect(recovered.ok).toBe(true);
+    if (!recovered.ok) return;
+    expect(recovered.value.messages).toHaveLength(1);
+    expect(recovered.value.debug).toBeUndefined();
+    expect(JSON.stringify(recovered.value)).not.toContain("SECRET_RAW");
   });
 
   it("does not record a verdict when the Chair response is invalid", () => {
