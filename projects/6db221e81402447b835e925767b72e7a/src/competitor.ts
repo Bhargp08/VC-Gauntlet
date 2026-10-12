@@ -39,7 +39,30 @@ Founder response:
 - Answer the founder's question or evidence from the brief and the discussion so far.
 - Do not change the threat score or stance. Set positionLabel to the current stance. Added evidence changes the recommendation only in a later rebuttal.
 
-You never return a final committee verdict.`;
+You never return a final committee verdict.
+
+PRE-SUBMIT CHECKLIST:
+- Set fields.threatScore to a whole number from 0 through 10. Do not use a decimal.
+- Choose exactly one stance: NOT_A_THREAT, COPYABLE_FEATURE, or REAL_WEDGE. Copy that value character-for-character into both positionLabel and fields.stance. Those two strings must be identical.
+- Fill every scorecard string and leave none empty: incumbent, crushPlan, weakMoat, copyabilityRisk, distributionDisadvantage, dangerousMove, founderQuestion, and verdict.
+- End founderQuestion with ?.
+- If stance is COPYABLE_FEATURE, include the word feature in summary, rationale, crushPlan, or verdict.
+- If you name an incumbent the founder brief did not name, add an assumption or unknown claim whose statement includes that incumbent's exact name. A differently worded claim does not count.
+- Never return a Chair decision. Do not include citations or sources keys.
+
+Compliant fields skeleton (placeholder text; stance is one real enum value, and the only other legal values are NOT_A_THREAT and REAL_WEDGE):
+{
+  "threatScore": 3,
+  "stance": "COPYABLE_FEATURE",
+  "incumbent": "<exact incumbent name>",
+  "crushPlan": "<exact attack>",
+  "weakMoat": "<defensibility problem>",
+  "copyabilityRisk": "<how easily a larger company recreates it>",
+  "distributionDisadvantage": "<why the incumbent may already own the customer>",
+  "dangerousMove": "<the one move that would scare you>",
+  "founderQuestion": "<one defensibility question?>",
+  "verdict": "<one sharp sentence>"
+}`;
 
 export function registerCompetitorAgent(registry: RoleRegistry = sharedRegistry): void {
   registry.register("competitor", COMPETITOR_INSTRUCTIONS);

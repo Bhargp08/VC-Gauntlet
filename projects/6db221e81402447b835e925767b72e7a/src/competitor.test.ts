@@ -145,10 +145,27 @@ describe("Competitor role registration", () => {
     const stored = registry();
     expect(stored.instructions("competitor")).toBe(COMPETITOR_INSTRUCTIONS);
     expect(COMPETITOR_INSTRUCTIONS).toContain("not evaluating Venture Gauntlet");
+    const checklist = COMPETITOR_INSTRUCTIONS.slice(COMPETITOR_INSTRUCTIONS.indexOf("PRE-SUBMIT CHECKLIST"));
+    expect(COMPETITOR_INSTRUCTIONS.indexOf("PRE-SUBMIT CHECKLIST")).toBeGreaterThan(
+      COMPETITOR_INSTRUCTIONS.indexOf("You never return a final committee verdict."),
+    );
+    expect(checklist).toContain("whole number from 0 through 10");
+    expect(checklist).toContain("character-for-character");
+    expect(checklist).toContain("End founderQuestion with ?");
+    expect(checklist).toContain("exact name");
+    expect(checklist).toContain("word feature");
+    expect(checklist).toContain("Chair decision");
+    expect(checklist).toContain("citations");
+    expect(checklist).toContain("sources");
+    expect(checklist).toContain('"stance": "COPYABLE_FEATURE"');
+    expect(checklist).toContain("NOT_A_THREAT");
+    expect(checklist).toContain("REAL_WEDGE");
     const prompt = buildGenerationPrompt(newRun(), "competitor", "assessment", stored);
     expect(prompt.ok).toBe(true);
     if (prompt.ok) {
       expect(prompt.system).toContain("NOT_A_THREAT, COPYABLE_FEATURE, or REAL_WEDGE");
+      expect(prompt.system).toContain("PRE-SUBMIT CHECKLIST");
+      expect(prompt.system).toContain('"stance": "COPYABLE_FEATURE"');
       expect(prompt.system).not.toContain("decision.verdict");
     }
   });
@@ -177,6 +194,24 @@ describe("Competitor opening", () => {
       expect(message.body).toContain("HOW I WOULD CRUSH IT:");
       expect(message.envelope?.competitor).toMatchObject({ threatScore: score, stance });
       expect(message.envelope?.competitor?.founderQuestion).toMatch(/\?$/);
+      const supplied = [
+        run.brief.idea,
+        run.brief.problem,
+        run.brief.targetCustomer,
+        run.brief.solution,
+        run.brief.businessModel,
+        run.brief.traction,
+        run.brief.founderEvidence,
+      ]
+        .join("\n")
+        .toLowerCase();
+      expect(supplied).not.toContain("scheduling incumbents");
+      expect(
+        message.envelope?.assumptions.some(
+          (claim) =>
+            claim.grounding === "assumption" && claim.statement.includes("Scheduling incumbents"),
+        ),
+      ).toBe(true);
       expect(message.envelope?.decision).toBeNull();
       expect(message.envelope?.assumptions.map((claim) => claim.grounding)).toEqual([
         "assumption",
@@ -200,6 +235,21 @@ describe("Competitor opening", () => {
     ]) {
       expect(parseContribution("competitor", "assessment", raw).ok).toBe(false);
     }
+  });
+
+  it("accepts an unknown claim that uses the incumbent's exact name", async () => {
+    const raw = cardJson("NOT_A_THREAT", 1).replace(
+      '"assumptions":[{"statement":"Scheduling incumbents already sit in this workflow.","grounding":"assumption"},{"statement":"Two pilot clinics exist.","grounding":"founder_provided"},{"statement":"Renewal rate is unknown.","grounding":"unknown"}]',
+      '"assumptions":[{"statement":"Scheduling incumbents may already own this workflow.","grounding":"unknown"}]',
+    );
+    const run = await advance(runCompetitorTurn(newRun(), client(raw), registry()));
+    expect(run.messages[0].envelope?.competitor?.incumbent).toBe("Scheduling incumbents");
+    expect(run.messages[0].envelope?.assumptions).toEqual([
+      {
+        statement: "Scheduling incumbents may already own this workflow.",
+        grounding: "unknown",
+      },
+    ]);
   });
 
   it("rejects an unnamed incumbent that is not labeled as an assumption", async () => {
