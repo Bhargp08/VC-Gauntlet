@@ -1,0 +1,2 @@
+# Preserve the actual BLS CRLF bytes on every checkout.
+table7.txt -text whitespace=cr-at-eol
