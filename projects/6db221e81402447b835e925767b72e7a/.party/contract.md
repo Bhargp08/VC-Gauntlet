@@ -45,6 +45,7 @@ Later agent sessions import `src/index.ts` and register role instructions with `
 `src/competitor.ts` registers the incumbent persona with `registerCompetitorAgent(registry)` and runs one turn with `runCompetitorTurn(run, client, registry)`. It uses the same envelope. It does not score Venture Gauntlet, and it does not return a Chair verdict.
 
 - `threatScore` is an integer from 0 to 10. `positionLabel` and `fields.stance` are `NOT_A_THREAT`, `COPYABLE_FEATURE`, or `REAL_WEDGE`.
+- Hard VC and Competitor rejections keep the same accept/reject decisions. `parseContribution` sets `error.reason` to a stable sub-check id and prefixes `error.message` with `reason: `. That message is what `completeTurn` stores on `run.failure.message` and what the debate API returns as `error`. Examples: `competitor.threat_score.not_integer`, `competitor.stance.invalid`, `competitor.founder_question.missing_question_mark`, `vc.score.not_integer`, `vc.investment_position.invalid`.
 - Scorecard fields are `incumbent`, `crushPlan`, `weakMoat`, `copyabilityRisk`, `distributionDisadvantage`, `dangerousMove`, `founderQuestion`, and `verdict`.
 - A named incumbent the brief does not supply must appear in an assumption or unknown claim. Another labeled claim does not cover it. No citations.
 - A rebuttal quotes the Red Team challenge. Only a rebuttal can change the score or stance. The opening assessment stays in the transcript.

@@ -1,8 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { Readable } from "node:stream";
+import { afterEach, describe, expect, it } from "vitest";
 import { validateBrief } from "./brief";
 import { createRoleRegistry, parseContribution, SPECIALIST_ROLES } from "./contract";
 import { addFounderInput, beginTurn, completeTurn, createRun, retryTurn, type DebateRun } from "./debate";
 import { buildGenerationPrompt, type ModelClient } from "./provider";
+import { handleDebateApi, storeRun } from "./server";
 import { COMPETITOR_INSTRUCTIONS, registerCompetitorAgent, runCompetitorTurn } from "./competitor";
 
 function newRun(idea = "Clinic intake copilot"): DebateRun {
@@ -252,6 +254,14 @@ describe("Competitor opening", () => {
     ]);
   });
 
+  it("still accepts integer threat scores at both bounds", () => {
+    for (const score of [0, 10]) {
+      const parsed = parseContribution("competitor", "assessment", cardJson("NOT_A_THREAT", score));
+      expect(parsed.ok).toBe(true);
+      if (parsed.ok) expect(parsed.value.competitor?.threatScore).toBe(score);
+    }
+  });
+
   it("rejects an unnamed incumbent that is not labeled as an assumption", async () => {
     const raw = cardJson("NOT_A_THREAT", 1).replace(
       '"assumptions":[{"statement":"Scheduling incumbents already sit in this workflow.","grounding":"assumption"},{"statement":"Two pilot clinics exist.","grounding":"founder_provided"},{"statement":"Renewal rate is unknown.","grounding":"unknown"}]',
@@ -399,6 +409,147 @@ describe("Competitor failure recovery", () => {
       const again = await runCompetitorTurn(retried.value, client(cardJson("COPYABLE_FEATURE", 2)), registry());
       expect(again.ok).toBe(true);
       expect(again.value.messages).toHaveLength(1);
+    }
+  });
+});
+
+function withCard(
+  stance: "NOT_A_THREAT" | "COPYABLE_FEATURE" | "REAL_WEDGE",
+  threatScore: number,
+  patch: (payload: {
+    positionLabel: string;
+    fields: Record<string, unknown>;
+  }) => void,
+) {
+  const payload = JSON.parse(cardJson(stance, threatScore)) as {
+    positionLabel: string;
+    fields: Record<string, unknown>;
+  };
+  patch(payload);
+  return JSON.stringify(payload);
+}
+
+const savedKey = process.env.OPENAI_API_KEY;
+afterEach(() => {
+  process.env.OPENAI_API_KEY = savedKey;
+  delete process.env.OPENAI_BASE_URL;
+});
+
+describe("Competitor hard-validation reasons", () => {
+  const cases: Array<{ reason: string; raw: string; includes: string[] }> = [
+    {
+      reason: "competitor.threat_score.not_number",
+      raw: withCard("COPYABLE_FEATURE", 3, (payload) => {
+        payload.fields.threatScore = "7";
+      }),
+      includes: ["threatScore", "number", '"7"'],
+    },
+    {
+      reason: "competitor.threat_score.not_integer",
+      raw: withCard("COPYABLE_FEATURE", 3, (payload) => {
+        payload.fields.threatScore = 7.5;
+      }),
+      includes: ["threatScore", "integer", "7.5"],
+    },
+    {
+      reason: "competitor.threat_score.out_of_range",
+      raw: cardJson("COPYABLE_FEATURE", 11),
+      includes: ["threatScore", "0 to 10", "11"],
+    },
+    {
+      reason: "competitor.stance.not_string",
+      raw: withCard("COPYABLE_FEATURE", 3, (payload) => {
+        payload.fields.stance = 1;
+      }),
+      includes: ["stance", "string", "1"],
+    },
+    {
+      reason: "competitor.stance.invalid",
+      raw: withCard("COPYABLE_FEATURE", 3, (payload) => {
+        payload.fields.stance = "COPYABLE FEATURE";
+        payload.positionLabel = "COPYABLE FEATURE";
+      }),
+      includes: ["stance", "COPYABLE FEATURE"],
+    },
+    {
+      reason: "competitor.stance.mismatch",
+      raw: withCard("COPYABLE_FEATURE", 3, (payload) => {
+        payload.positionLabel = "REAL_WEDGE";
+      }),
+      includes: ["stance", "positionLabel", "COPYABLE_FEATURE", "REAL_WEDGE"],
+    },
+    ...[
+      ["incumbent", "competitor.incumbent.missing"],
+      ["crushPlan", "competitor.crush_plan.missing"],
+      ["weakMoat", "competitor.weak_moat.missing"],
+      ["copyabilityRisk", "competitor.copyability_risk.missing"],
+      ["distributionDisadvantage", "competitor.distribution_disadvantage.missing"],
+      ["dangerousMove", "competitor.dangerous_move.missing"],
+      ["founderQuestion", "competitor.founder_question.missing"],
+      ["verdict", "competitor.verdict.missing"],
+    ].map(([field, reason]) => ({
+      reason,
+      raw: withCard("COPYABLE_FEATURE", 3, (payload) => {
+        payload.fields[field] = "   ";
+      }),
+      includes: [field, "missing or blank", '"   "'],
+    })),
+    {
+      reason: "competitor.founder_question.missing_question_mark",
+      raw: withCard("COPYABLE_FEATURE", 3, (payload) => {
+        payload.fields.founderQuestion = "What do you still own";
+      }),
+      includes: ["founderQuestion", "?", "What do you still own"],
+    },
+  ];
+
+  it.each(cases)("$reason names the field and offending value", (item) => {
+    const parsed = parseContribution("competitor", "assessment", item.raw);
+    expect(parsed.ok).toBe(false);
+    if (parsed.ok) return;
+    expect(parsed.error.code).toBe("invalid_response");
+    expect(parsed.error.reason).toBe(item.reason);
+    expect(parsed.error.message.startsWith(`${item.reason}:`)).toBe(true);
+    for (const part of item.includes) expect(parsed.error.message).toContain(part);
+  });
+
+  it("stores the exact threatScore reason on the run failure and API error", async () => {
+    const raw = withCard("COPYABLE_FEATURE", 3, (payload) => {
+      payload.fields.threatScore = 7.5;
+    });
+    const turn = await runCompetitorTurn(newRun(), client(raw), registry());
+    expect(turn.ok).toBe(false);
+    if (turn.ok) return;
+    expect(turn.value.failure?.message).toBe(turn.error.message);
+    expect(turn.value.failure?.message).toContain("competitor.threat_score.not_integer");
+    expect(turn.value.messages).toHaveLength(0);
+
+    process.env.OPENAI_API_KEY = "test-key";
+    process.env.OPENAI_BASE_URL = "https://example.test/v1";
+    const original = globalThis.fetch;
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify({ choices: [{ message: { content: raw } }] }), { status: 200 });
+    try {
+      let run = newRun();
+      run = fill(run, "vc");
+      run = fill(run, "customer");
+      storeRun(run);
+      const req = Object.assign(Readable.from([JSON.stringify({ runId: run.id })]), {
+        url: "/api/debate/advance",
+        method: "POST",
+      });
+      let text = "";
+      const res = { statusCode: 200, setHeader() {}, end(value: string) { text = value; } };
+      await handleDebateApi(req as never, res as never);
+      const body = JSON.parse(text) as { error?: string; run?: { failure?: { message?: string } } };
+      expect(res.statusCode).toBe(502);
+      expect(body.error).toBe(turn.error.message);
+      expect(body.run?.failure?.message).toBe(turn.error.message);
+      expect(body.error).toContain("threatScore");
+      expect(body.error).toContain("integer");
+      expect(body.error).toContain("7.5");
+    } finally {
+      globalThis.fetch = original;
     }
   });
 });
