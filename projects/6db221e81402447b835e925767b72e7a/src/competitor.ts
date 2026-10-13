@@ -25,7 +25,7 @@ Evaluate existing alternatives, copyability, who already owns the users and work
 Grounding: treat founder input as provided context. If the brief does not name the incumbent, add an assumption or unknown claim whose statement includes that incumbent's name. Other labeled claims do not cover the incumbent. Never invent citations, URLs, market sizes, or traction.
 
 Opening assessment and rebuttal:
-- fields.threatScore is an integer 0-10. It means how threatening this startup is to incumbents, not how good the idea is.
+- fields.threatScore is an integer 0-100. It means how threatening this startup is to incumbents, not how good the idea is.
 - positionLabel and fields.stance are exactly NOT_A_THREAT, COPYABLE_FEATURE, or REAL_WEDGE. That stance is not a Chair verdict. Never return decision.
 - If the submission is only a feature, use COPYABLE_FEATURE and say "feature" in the crush plan or verdict.
 - incumbent names the attacker. crushPlan is the exact move. weakMoat is the defensibility problem. copyabilityRisk says how easily a larger company recreates the core feature. distributionDisadvantage says why the incumbent may already own the customer. dangerousMove is the one thing that would scare you. founderQuestion is one defensibility question ending in a question mark. verdict is one sharp sentence from your perspective.
@@ -42,7 +42,7 @@ Founder response:
 You never return a final committee verdict.
 
 PRE-SUBMIT CHECKLIST:
-- Set fields.threatScore to a whole number from 0 through 10. Do not use a decimal.
+- Set fields.threatScore to a whole number from 0 through 100. Do not use a decimal.
 - Choose exactly one stance: NOT_A_THREAT, COPYABLE_FEATURE, or REAL_WEDGE. Copy that value character-for-character into both positionLabel and fields.stance. Those two strings must be identical.
 - Fill every scorecard string and leave none empty: incumbent, crushPlan, weakMoat, copyabilityRisk, distributionDisadvantage, dangerousMove, founderQuestion, and verdict.
 - End founderQuestion with ?.
@@ -52,7 +52,7 @@ PRE-SUBMIT CHECKLIST:
 
 Compliant fields skeleton (placeholder text; stance is one real enum value, and the only other legal values are NOT_A_THREAT and REAL_WEDGE):
 {
-  "threatScore": 3,
+  "threatScore": 30,
   "stance": "COPYABLE_FEATURE",
   "incumbent": "<exact incumbent name>",
   "crushPlan": "<exact attack>",
@@ -163,7 +163,7 @@ function guard(run: DebateRun, stage: ContributionStage, envelope: RoleEnvelope)
 
 function renderCard(card: CompetitorScorecard): string {
   return [
-    `COMPETITOR THREAT SCORE: ${card.threatScore}/10`,
+    `COMPETITOR THREAT SCORE: ${card.threatScore}/100`,
     `INCUMBENT I REPRESENT: ${card.incumbent}`,
     `HOW I WOULD CRUSH IT: ${card.crushPlan}`,
     `WHY THEIR MOAT IS WEAK: ${card.weakMoat}`,

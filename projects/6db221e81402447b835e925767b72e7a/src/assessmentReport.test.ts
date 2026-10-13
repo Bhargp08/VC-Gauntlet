@@ -73,14 +73,14 @@ describe("assessment reports on the existing envelope", () => {
     expect(prompt.user).toContain(`Biggest risk: ${response.risks[0]}`);
     expect(prompt.user).toContain(`Risk: ${response.risks[1]}`);
     expect(prompt.user).toContain("Claim (supported_evidence): A pilot saved two hours. Evidence note: Supplied pilot log, entry 4.");
-    expect(prompt.user).toContain("Primary score (adoptionScore): 4/10");
+    expect(prompt.user).toContain("Primary score (adoptionScore): 4/100");
   });
 
   it("renders points, the biggest risk, labeled claims and a score without altering the envelope", () => {
     const value = envelope();
     const before = structuredClone(value);
     const html = renderToStaticMarkup(createElement(AssessmentReport, { envelope: value }));
-    expect(html).toContain("Adoption score: 4/10");
+    expect(html).toContain("Adoption score: 4/100");
     expect(html).toContain("<li>The buyer needs measurable time savings.</li>");
     expect(html).toContain("<strong>Biggest risk:</strong>");
     for (const label of ["Founder-provided", "Assumption", "Unknown", "Supported evidence"]) {

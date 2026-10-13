@@ -25,9 +25,9 @@ const byId = Object.fromEntries(agentMeta.map((agent) => [agent.id, agent])) as 
 const SPECIALISTS = ["vc", "customer", "competitor", "engineer"] as const;
 const scoreKeys: Record<SpecialistRole, { key: string; scale: number }> = {
   vc: { key: "score", scale: 100 },
-  customer: { key: "adoptionScore", scale: 10 },
-  competitor: { key: "threatScore", scale: 10 },
-  engineer: { key: "feasibilityScore", scale: 10 },
+  customer: { key: "adoptionScore", scale: 100 },
+  competitor: { key: "threatScore", scale: 100 },
+  engineer: { key: "feasibilityScore", scale: 100 },
 };
 const pointKeys: Record<RoleId, string[]> = {
   vc: ["strongestInvestmentCase", "killShotQuestion", "marketSizeConcern", "first100Users", "defensibilityConcern", "oneLineVerdict"],
@@ -509,9 +509,9 @@ export const demoRun: DebateRun = {
   verdictRequested: true,
   messages: [
     message("a1", "vc", "assessment", "The pain is credible, but the market needs a sharper wedge.", spec("vc", "assessment", "MAYBE", { score: 84, report: "The pain is real, but the buyer and the wedge are still too broad for a venture check.", strongestInvestmentCase: "Audit prep is budgeted and recurring.", biggestFundabilityRisk: "The category may stay a feature inside an EHR.", killShotQuestion: "Who renews after the first audit?" }, "The pain is credible, but the market needs a sharper wedge.", null), `${time}00:00.000Z`),
-    message("a2", "customer", "assessment", "Operators would pay if this removes the audit scramble.", spec("customer", "assessment", "INTERESTED", { adoptionScore: 8, report: "Operators would trial this if it removes the week before an audit.", pain: "Audit week consumes the operations lead.", willingnessToPay: "A subscription is plausible only beside a scheduled audit." }, "Operators would pay if this removes the audit scramble.", null), `${time}00:18.000Z`),
-    message("a3", "competitor", "assessment", "Incumbents can bundle this unless the workflow becomes sticky.", spec("competitor", "assessment", "WATCH", { threatScore: 6, report: "An EHR suite can ship a shallow checklist unless the evidence workflow is hard to copy.", incumbent: "The clinic's current EHR suite", crushPlan: "Bundle a checklist into the existing chart.", weakMoat: "A document export is easy to copy." }, "Incumbents can bundle this unless the workflow becomes sticky.", null), `${time}00:34.000Z`),
-    message("a4", "engineer", "assessment", "The integration path is feasible with a narrow first connector.", spec("engineer", "assessment", "FEASIBLE", { feasibilityScore: 8, report: "A narrow connector is buildable; normalizing evidence across systems is the hard part.", dependencies: "One EHR export is enough for a pilot.", buildRisk: "Evidence normalization can swallow the first release." }, "The integration path is feasible with a narrow first connector.", null), `${time}00:51.000Z`),
+    message("a2", "customer", "assessment", "Operators would pay if this removes the audit scramble.", spec("customer", "assessment", "INTERESTED", { adoptionScore: 80, report: "Operators would trial this if it removes the week before an audit.", pain: "Audit week consumes the operations lead.", willingnessToPay: "A subscription is plausible only beside a scheduled audit." }, "Operators would pay if this removes the audit scramble.", null), `${time}00:18.000Z`),
+    message("a3", "competitor", "assessment", "Incumbents can bundle this unless the workflow becomes sticky.", spec("competitor", "assessment", "WATCH", { threatScore: 60, report: "An EHR suite can ship a shallow checklist unless the evidence workflow is hard to copy.", incumbent: "The clinic's current EHR suite", crushPlan: "Bundle a checklist into the existing chart.", weakMoat: "A document export is easy to copy." }, "Incumbents can bundle this unless the workflow becomes sticky.", null), `${time}00:34.000Z`),
+    message("a4", "engineer", "assessment", "The integration path is feasible with a narrow first connector.", spec("engineer", "assessment", "FEASIBLE", { feasibilityScore: 80, report: "A narrow connector is buildable; normalizing evidence across systems is the hard part.", dependencies: "One EHR export is enough for a pilot.", buildRisk: "Evidence normalization can swallow the first release." }, "The integration path is feasible with a narrow first connector.", null), `${time}00:51.000Z`),
     message("r1", "red_team", "challenge", "The openings treat an audit calendar as observed demand.", {
       schemaVersion: 1,
       role: "red_team",
@@ -543,8 +543,8 @@ export const demoRun: DebateRun = {
       competitor: null,
     }, `${time}01:05.000Z`),
     message("b1", "vc", "rebuttal", "The initial market is narrower than the headline TAM suggests.", spec("vc", "rebuttal", "MAYBE", { score: 71, report: "The rebuttal narrows the buyer to compliance leads and cuts the score.", strongestInvestmentCase: "Compliance leads already feel the pain.", biggestFundabilityRisk: "Renewal after the audit is unproven." }, "The initial market is narrower than the headline TAM suggests.", "The initial wedge is smaller than the headline market."), `${time}01:25.000Z`),
-    message("b2", "customer", "rebuttal", "The proof is strongest when tied to a scheduled compliance event.", spec("customer", "rebuttal", "MAYBE", { adoptionScore: 6, report: "Payment is plausible only when an audit date is already on the calendar." }, "The proof is strongest when tied to a scheduled compliance event.", "Urgency depends on a concrete audit deadline."), `${time}01:41.000Z`),
-    message("b3", "competitor", "rebuttal", "Workflow depth can protect the wedge, but it must arrive quickly.", spec("competitor", "rebuttal", "WATCH", { threatScore: 7, report: "The bundling threat is higher once the first workflow is only an export." }, "Workflow depth can protect the wedge, but it must arrive quickly.", "The bundling threat grew after the challenge."), `${time}01:59.000Z`),
+    message("b2", "customer", "rebuttal", "The proof is strongest when tied to a scheduled compliance event.", spec("customer", "rebuttal", "MAYBE", { adoptionScore: 60, report: "Payment is plausible only when an audit date is already on the calendar." }, "The proof is strongest when tied to a scheduled compliance event.", "Urgency depends on a concrete audit deadline."), `${time}01:41.000Z`),
+    message("b3", "competitor", "rebuttal", "Workflow depth can protect the wedge, but it must arrive quickly.", spec("competitor", "rebuttal", "WATCH", { threatScore: 70, report: "The bundling threat is higher once the first workflow is only an export." }, "Workflow depth can protect the wedge, but it must arrive quickly.", "The bundling threat grew after the challenge."), `${time}01:59.000Z`),
     message("c1", "chair", "verdict", "PIVOT: prove a paid compliance wedge before pursuing the broader operations platform.", {
       schemaVersion: 1,
       role: "chair",
