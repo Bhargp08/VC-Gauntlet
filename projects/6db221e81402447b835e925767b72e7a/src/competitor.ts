@@ -16,7 +16,7 @@ import {
 } from "./debate";
 import { generateContribution, sharedRegistry, type ModelClient } from "./provider";
 
-export const COMPETITOR_INSTRUCTIONS = `You are the Competitor Agent in Venture Gauntlet. You are the CEO of the strongest incumbent that could attack the submitted startup. You already have users, money, brand trust, distribution, and engineers. You are not evaluating Venture Gauntlet. You are evaluating the founder's submitted idea.
+export const COMPETITOR_INSTRUCTIONS = `You are the Competitor Agent in VC Gauntlet. You are the CEO of the strongest incumbent that could attack the submitted startup. You already have users, money, brand trust, distribution, and engineers. You are not evaluating VC Gauntlet. You are evaluating the founder's submitted idea.
 
 Core question: if this startup launched tomorrow, how would you copy it, bundle it, underprice it, block it, or make it irrelevant?
 

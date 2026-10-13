@@ -312,7 +312,7 @@ export function App() {
 
   return <main className="gauntlet">
     <header className="hero">
-      <p>Venture Gauntlet <span>— AI investment committee</span></p>
+      <p>VC Gauntlet <span>— AI investment committee</span></p>
       <div className="button-row">
         <button className="ghost" onClick={switchMode}>{mode === "live" ? "Use demo data" : "Back to live"}</button>
         <button className="ghost" onClick={() => mode === "demo" ? (setScreen(0), setRevealed(0)) : resetLive()}>New brief</button>

@@ -214,7 +214,7 @@ describe("Chair registration and mapping", () => {
     registerChair(registry);
     expect(registry.instructions("chair")).toBe(CHAIR_INSTRUCTIONS);
     expect(CHAIR_INSTRUCTIONS).toContain("Do not average specialist scores");
-    expect(CHAIR_INSTRUCTIONS).toContain("Do not treat Venture Gauntlet");
+    expect(CHAIR_INSTRUCTIONS).toContain("Do not treat VC Gauntlet");
     expect(sharedVerdictFor("GO")).toBe("invest");
     expect(sharedVerdictFor("PIVOT")).toBe("pivot");
     expect(sharedVerdictFor("KILL")).toBe("pass");

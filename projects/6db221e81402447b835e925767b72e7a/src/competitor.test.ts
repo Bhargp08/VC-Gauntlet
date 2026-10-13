@@ -146,7 +146,7 @@ describe("Competitor role registration", () => {
   it("registers incumbent instructions and refuses a Chair verdict", () => {
     const stored = registry();
     expect(stored.instructions("competitor")).toBe(COMPETITOR_INSTRUCTIONS);
-    expect(COMPETITOR_INSTRUCTIONS).toContain("not evaluating Venture Gauntlet");
+    expect(COMPETITOR_INSTRUCTIONS).toContain("not evaluating VC Gauntlet");
     const checklist = COMPETITOR_INSTRUCTIONS.slice(COMPETITOR_INSTRUCTIONS.indexOf("PRE-SUBMIT CHECKLIST"));
     expect(COMPETITOR_INSTRUCTIONS.indexOf("PRE-SUBMIT CHECKLIST")).toBeGreaterThan(
       COMPETITOR_INSTRUCTIONS.indexOf("You never return a final committee verdict."),
