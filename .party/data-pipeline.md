@@ -66,3 +66,17 @@ Shared Form D-spec normalization lives at `scripts/lib/normalize.ts`
 (export `normalizeName`). Public outcomes match CIK before unique name only;
 the earliest filing year is a coverage proxy and is never a matching key.
 See `data-pipeline/BUILD_REPORT.md` for source precedence and cache refresh.
+
+## Derived cohorts and snapshot
+
+`node data-pipeline/scripts/build_cohorts.ts [database-path] [output-directory]`
+reads an existing database without modifying it and writes `cohorts.json` and
+`companies_snapshot.csv.gz`. Defaults are relative to the script. Focused tests:
+`node --test data-pipeline/scripts/build_cohorts.test.ts` from the project directory.
+The CSV preserves all companies but excludes linkage, provenance and failure-tag
+rows. Read BUILD_REPORT.md's dated coverage section before interpreting this
+first snapshot: source coverage is incomplete, macro_rates is empty, and only
+17 companies have failure tags. Do not assume isolated importer-session databases
+were merged. Verify actual source counts; Session 7's supplied database included
+YC rows despite its handoff describing Wikidata+SEC only. The database remains
+ignored; the two derived outputs are intentionally tracked.

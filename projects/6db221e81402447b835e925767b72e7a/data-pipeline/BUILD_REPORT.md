@@ -921,3 +921,122 @@ also passed for load_tags.ts and its tests (NodeNext, ESNext, Node types,
 allowImportingTsExtensions, noEmit). git diff --check was clean. Continuum
 remains unavailable in the worker; these direct checks cover the isolated
 loader and confirm the existing application still builds and tests.
+
+## Cohort builder and lean snapshot — 2026-10-13
+
+Delivered `scripts/build_cohorts.ts`, `cohorts.json` and
+`companies_snapshot.csv.gz`. Run with Node 24+ from the project directory:
+
+```bash
+node data-pipeline/scripts/build_cohorts.ts
+node --test data-pipeline/scripts/build_cohorts.test.ts
+# Optional positional paths for another initialized database and output directory:
+node data-pipeline/scripts/build_cohorts.ts /path/to/outcomes.db /path/to/output
+```
+
+No dependencies or importer changes. The reader enables foreign keys, opens
+SQLite read-only, and holds a read transaction across both exports. Companies
+are streamed in ID order into RFC 4180 CSV (CRLF records, escaped quotes,
+quoted commas/newlines, NULL as empty), then gzip level 9. Only the requested
+12 columns are exported. IDs are retained for re-aggregation; linkage tables,
+external IDs, provenance, tag evidence and internal normalization are excluded.
+No plain CSV is persisted or committed. Empty or missing databases fail.
+
+### Source verification and known gaps
+
+All ten Session 7 parts were joined in numeric order before building. The
+compressed SHA-256 is
+`3d46269e30b919f21e60900a10758623291a70500885c6c4fdb175d50398d08b`.
+Decompression completed with gzip integrity validation, SQLite integrity is
+`ok`, and `outcomes.db` remains local and gitignored by design.
+
+The handoff described a Wikidata+SEC-only dataset, with Kaggle, YC, Form D and
+macro rates absent because importer sessions were isolated. **The supplied
+verified database differs on YC:** its company `source_dataset` counts are
+438,678 Wikidata, 5,007 `sec_edgar_public`, and 6,288 `yc_directory`, totaling
+449,973. There are no Kaggle-origin company rows. No Form D external IDs or
+provenance and no macro rates are present (verified directly). We preserve the
+actual supplied rows rather than dropping YC to fit the handoff. Separate
+importer runs are not a merged comprehensive dataset; restoring missing
+sources is out of scope. All companies have NULL `last_funding_year`, so no
+median funding-to-closure stat can be emitted from this dataset.
+
+### Coverage and interpretation
+
+There are **6,760 raw cohorts**, preserving industry, business_model and
+company_scale without normalization. NULL becomes `unknown`; an existing
+literal `unknown` shares that bucket, while empty strings remain distinct.
+The sum of cohort n is **449,973**, equal to the full companies table count.
+
+**364 cohorts meet n >= 30**, covering 428,582 of 449,973 companies. These are
+large enough for descriptive outcome mix under the specified threshold, but
+are not representative population estimates. **6,396 cohorts are thin
+(n < 30)**, covering 21,391 of 449,973 companies. Raw labels fragment cohorts,
+and the large unknown-industry bucket limits meaningful industry inference.
+The largest cohorts meeting the threshold are:
+
+| Raw industry | Business model | Scale | n (base: 449,973 companies) |
+|---|---|---|---|
+| unknown | unknown | unknown | 342384 |
+| unknown | unknown | public | 9729 |
+| unknown | unknown | smb | 5870 |
+| B2B | unknown | startup | 3191 |
+| video game industry | unknown | unknown | 3061 |
+| automotive industry | unknown | unknown | 2821 |
+| retail | unknown | unknown | 2696 |
+| financial services | unknown | unknown | 2250 |
+| unknown | unknown | enterprise | 1811 |
+| software industry | unknown | unknown | 1663 |
+
+The exact industry-to-BLS-sector map is exported in metadata and used only for
+separate display blocks on thin cohorts; it never changes grouping. The map
+is ready but unpopulated: **macro_rates has 0 rows**, so **0 of 6,396 thin
+cohorts have macro supplementation** today. No aggregate fallback is fabricated.
+After merging macro data, matched blocks identify BLS establishments as an
+aggregate population, include source and sample_year, and explicitly state
+that population n is unavailable in the existing macro schema. Unmapped raw
+labels remain without supplementation; no fuzzy matching is used.
+
+Failure tags cover **17 of 449,973 companies (0.00378%)**, with 30 evidence
+rows (18 root and 12 final). **Failure-tag statistics are not statistically
+usable yet**; they describe a tiny selected retrospective corpus. tagged_n
+counts companies with any tag. Root/final lists rank distinct companies per
+tag, avoiding duplicate evidence inflation; each share divides by tagged_n,
+not full cohort n. Multiple tags per company mean shares need not sum to 1.
+Outcome percentages each carry their count and full cohort n. Median months
+use `(dissolved_year - last_funding_year) * 12`, explicitly label year
+precision, carry sample_n, and are omitted below five eligible closed companies.
+Negative gaps, if present in a future dataset, are preserved by that formula;
+no unsupported filtering is introduced.
+
+### Snapshot reconciliation and verification
+
+- Database companies: **449,973**; parsed CSV data rows: **449,973** — exact
+  match, with no silent truncation. Cohort n totals also match.
+- Decompressed CSV: **47,054,361 bytes**; committed gzip: **18,360,804 bytes**.
+- Independent Python `csv` parsing compared all 12 fields of every exported
+  row with `SELECT ... FROM companies ORDER BY id`, including NULL handling.
+- Focused Node tests pass: scale separation, raw and NULL grouping, n=30
+  thin boundary, distinct tag counts/shares, four outcome percentages, median
+  omission below five and odd/even medians, separate macro population blocks,
+  no mapping normalization, multiline/comma/quote CSV escaping, empty-input
+  refusal, read-only database and deterministic reruns.
+- Full-data rerun produces identical JSON and gzip SHA-256 values; the database
+  SHA-256 is unchanged. JSON is sorted by raw tuple, tag ties by exact text,
+  CSV by ID, macro rows by industry/year/age/source, with no clock metadata.
+- Continuum is unavailable in this worker. Focused tests and direct full-data
+  checks cover the standalone pipeline; no app/API/UI code changed.
+
+Derived-file SHA-256 values:
+
+```text
+cohorts.json: eb1b94a915c48fcf7cede1e13b3d832a421f314d3d5de53c41f3e40c01eae67a
+companies_snapshot.csv.gz: 490805c0d773fa9c71ec66b4a9ed3b71a49ca3abfc6e6da686ddf625e0aef6be
+```
+
+This is the first commit of database-derived data to the repository. Only the
+two derived data files are committed, alongside the builder, tests and report;
+`outcomes.db` itself remains local/gitignored. The lean snapshot supports later
+re-slicing without rerunning importers, but intentionally cannot reconstruct
+excluded linkage/provenance/tag tables. Delivery is through the existing
+session branch and a PR against main, never a direct push to main.
