@@ -585,3 +585,170 @@ represent asset purchases or other changes in control. SIC identifies current
 blank-check filers and may miss former SPACs. As-of limits use filing dates,
 not event timestamps. Complete history and historical searches make an all-years
 run potentially expensive; bounded dates and reusable caches reduce requests.
+
+## Failure-tag corpus — Engineer preparation (Issue #19)
+
+Status: loader and Step 0 verified; the user supplied both contact headers.
+The existing Wikidata importer is running, followed by the SEC public importer.
+Full database build and post-mortem source collection are still pending. Product tagging and the
+real 20-tag acceptance output have not happened.
+
+### Existing importers and local coverage
+
+Ran the already-merged `scripts/ingest_yc.ts`, unmodified, with Node 24:
+
+```bash
+node --use-env-proxy data-pipeline/scripts/ingest_yc.ts
+```
+
+Live results: 6,288 companies created; 1,089 closed, 832 acquired, 4,367
+operating. Ten name/year collisions were handled by the existing importer;
+zero records skipped. The specific YC source was
+[YC directory JSON](https://yc-oss.github.io/api/companies/all.json).
+No company importer code was added or changed.
+
+The approved order remains YC → Wikidata → EDGAR public. Wikidata requires
+`WIKIDATA_USER_AGENT` with contact details; EDGAR requires `SEC_USER_AGENT`
+with organization and contact email. The user supplied both values on resumption. They are passed only as process
+environment variables, never written into source or tracked configuration.
+Started the already-merged scripts without modifying them:
+
+```bash
+node --use-env-proxy data-pipeline/scripts/ingest_wikidata.ts
+node --use-env-proxy data-pipeline/scripts/ingest_edgar_public.ts
+```
+
+Kaggle is a **known coverage gap**: the raw CSV has not been provided, so
+Kaggle remains empty. This session does not solve that gap. Tagging coverage
+can improve after a later Kaggle import.
+
+### Step 0 and verified loader
+
+`load_tags.ts` validates the entire nonempty taxonomy before writing. It enables
+foreign keys, seeds every pair with `ON CONFLICT DO NOTHING`, then processes
+draft lines in the same `BEGIN IMMEDIATE` transaction. Existing taxonomy
+descriptions stay intact; missing, malformed, invalid, or duplicate-pair
+vocabularies stop the load. Unexpected database errors roll back the transaction.
+
+The local Step 0 command succeeded, loading all 14 vocabulary pairs and no tags:
+
+```bash
+node data-pipeline/scripts/load_tags.ts --taxonomy-only
+```
+
+The full command, after Product writes the draft, is:
+
+```bash
+node data-pipeline/scripts/load_tags.ts
+```
+
+Expected `sources.json` shape (example format only; not a collected source):
+
+```json
+{
+  "company-slug": {
+    "company_id": "canonical UUID from the local database",
+    "source_url": "https://example.com/postmortem"
+  }
+}
+```
+
+Product's `company` may be that slug or the exact canonical company name.
+Exactly one manifest entry must resolve; its ID must exist and be closed.
+Every line also needs a root/final type, an exact taxonomy pair, a quote of
+at least 20 Unicode characters, the exact manifest URL, and a verbatim
+substring of `<slug>.txt`. No quote whitespace normalization occurs. Unsafe
+slugs, unreadable texts, malformed JSON and ambiguous mappings are logged and
+skipped. Confidence is NULL; extracted_by is `product-agent-manual-v1`.
+
+The loader checks existing company/tag/type/quote tuples under the write lock,
+including duplicates within the same draft. Output includes up to 20 newly
+inserted samples with canonical names and quotes, plus `verificationSkipped`,
+`skipReasons`, and a separate `duplicates` count. Fewer than 20 actual inserts
+are reported explicitly; samples are never fabricated. Path overrides are
+available as `--db`, `--taxonomy`, `--sources`, `--draft`, and `--texts`.
+
+### Verification and remaining source work
+
+Six offline behavioral tests passed:
+
+```bash
+node --test data-pipeline/scripts/load_tags.test.ts
+```
+
+They cover partial taxonomy seeding, stored metadata, exact-quote rejection,
+each verification category, unsafe/stale source mappings, rerun deduplication,
+transaction rollback, fail-fast inputs, and the 20-sample output limit. Synthetic
+evidence stays in temporary test databases and is not corpus evidence.
+Continuum is unavailable in this worker; the pipeline does not connect to the UI/API.
+
+Post-mortem source URLs used so far: **none**. As agreed, source collection
+starts after all three existing importers have populated the local DB. Then
+fetch CB Insights, Failory and other matched public retrospectives with curl,
+strip HTML into `raw/postmortems/<slug>.txt`, write `sources.json`, and append
+every specific downloaded URL here. Do not substitute web-tool summaries.
+Product must subsequently read those texts and write `tags_draft.jsonl` by
+hand; the Engineer will run the verified load after the user-triggered handoff.
+
+Raw texts, source manifests, drafts and `outcomes.db` remain gitignored. No API
+key was added and no LLM API was called. Real corpus insertion/skip counts and
+the 20 actual sample tags remain pending; the Step 0 run reported zero draft
+lines, zero inserted tags, zero verification skips, and zero duplicates.
+
+### Public importer continuation
+
+Wikidata and then SEC public were started with their default full coverage
+settings and Node 24 proxy support. These are potentially long-running imports;
+counts will be recorded when they finish. No contact-header value is stored in
+this report or source files. Candidate retrospective discovery has begun, but
+no post-mortem corpus text has been saved before the full importer run finishes.
+
+### Import-run recovery
+
+The original tool execution session was unavailable at the scheduled follow-up,
+and no importer process remained. Completion and exit status therefore cannot
+be claimed. A read-only database check found 897 Wikidata-attributed companies:
+139 closed and 758 unknown, alongside the 6,288 YC rows already reported.
+These are observed partial coverage counts, not a completed Wikidata result.
+
+Resumed the same unmodified Wikidata script, followed by the same unmodified
+SEC public script, in a detached runner. Both still use the user-supplied contact
+headers exclusively in their process environment. Logs and exit codes now write
+to ignored `raw/import-runs/` paths. The runner invokes a one-shot Party follow-up
+on completion, rather than relying on an execution-session handle across turns.
+The full-database precondition for post-mortem collection remains pending.
+
+### Wikidata lock failure and bounded recovery
+
+The durable Wikidata run exited 1 at 00:14 UTC on October 13 with
+`database is locked`, retaining 158,169 Wikidata-attributed companies
+(13,429 closed). It issued 4,309 queries, discovered 194,899 entity rows
+and visited 180,319 unique QIDs before aborting; these are partial-run
+counters, not a completed full import. Five missing-detail entity failures
+were also logged: Q137757917, Q141176352, Q24571595, Q55442854, Q7117233.
+
+A status reader can contend with a rollback-journal writer; this may have
+contributed to the lock failure, but the failing lock owner is unconfirmed.
+Changed only the local DB journal mode to WAL, without editing importer
+logic or schema. Integrity check returned ok and foreign_key_check was empty.
+Added ignore coverage for SQLite WAL/shared-memory sidecars. Retried the
+unchanged Wikidata script once in a durable runner with separate
+`raw/import-runs/wikidata-recovery.log` and `.exit` evidence and a
+completion-triggered wakeup. It must scan again because the existing
+importer has no durable discovery cursor; identity mapping retains existing
+rows. Successful full coverage remains unverified, and missing-detail
+results may remain gaps even after lock recovery.
+
+### User-requested SEC-first scheduling
+
+Paused the live Wikidata recovery process in place at the user request,
+preserving its current in-memory discovery cursor. Verified a separate
+SQLite connection could acquire and release a write transaction while it
+was paused, so the pause does not hold a database write lock. The existing
+SEC run continues unchanged. A detached completion watcher waits on the SEC
+process exit event through a Linux pidfd, then resumes Wikidata via its
+process handle and requests a one-shot Party follow-up. No status polling,
+importer edits, contact-header files, or restarted discovery scan are added.
+If an outstanding network request expires during suspension, the existing
+importer failure-retry policy handles it after resumption. SEC exit status
+and Wikidata completion remain to be verified from durable logs.
