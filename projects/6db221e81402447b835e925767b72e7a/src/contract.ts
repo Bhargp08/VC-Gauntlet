@@ -22,9 +22,9 @@ export type SpecialistRole = (typeof SPECIALIST_ROLES)[number];
 
 export const SPECIALIST_SCORE_SPECS = {
   vc: { field: "score", max: 100 },
-  competitor: { field: "threatScore", max: 10 },
-  customer: { field: "adoptionScore", max: 10 },
-  engineer: { field: "feasibilityScore", max: 10 },
+  competitor: { field: "threatScore", max: 100 },
+  customer: { field: "adoptionScore", max: 100 },
+  engineer: { field: "feasibilityScore", max: 100 },
 } as const;
 
 export const CONTRIBUTION_STAGES = [
@@ -413,13 +413,13 @@ function parseCompetitor(fields: RoleFields, positionLabel: string): CompetitorS
   }
   if (!Number.isInteger(threatScore)) {
     return invalid(
-      `threatScore must be an integer from 0 to 10; received ${shown(threatScore)}.`,
+      `threatScore must be an integer from 0 to 100; received ${shown(threatScore)}.`,
       "competitor.threat_score.not_integer",
     );
   }
-  if (threatScore < 0 || threatScore > 10) {
+  if (threatScore < 0 || threatScore > 100) {
     return invalid(
-      `threatScore must be an integer from 0 to 10; received ${shown(threatScore)}.`,
+      `threatScore must be an integer from 0 to 100; received ${shown(threatScore)}.`,
       "competitor.threat_score.out_of_range",
     );
   }
@@ -532,9 +532,9 @@ export function parseContribution(
   }
   if ((role === "customer" || role === "engineer") &&
       (stage === "assessment" || stage === "rebuttal")) {
-    const { field } = SPECIALIST_SCORE_SPECS[role];
+    const { field, max } = SPECIALIST_SCORE_SPECS[role];
     if (field in fields && getPrimaryScore({ role, stage, fields }) === null) {
-      return invalid(`${field} must be an integer from 0 to 10 when supplied.`);
+      return invalid(`${field} must be an integer from 0 to ${max} when supplied.`);
     }
   }
   if (isChairVerdict(positionLabel) && role !== "chair") {

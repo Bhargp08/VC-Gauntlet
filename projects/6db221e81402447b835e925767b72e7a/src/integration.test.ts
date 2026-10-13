@@ -131,7 +131,7 @@ describe("integrated debate regressions", () => {
       expect(source).toContain("Claim (supported_evidence): Four clinics returned dated intake logs. Evidence note: Founder supplied anonymized intake logs dated 2026-10-01.");
       expect(source).toContain("Claim (unknown): Booking API access is unconfirmed.");
     }
-    for (const score of ["score): 58/100", "adoptionScore): 5/10", "threatScore): 2/10", "feasibilityScore): 7/10"]) {
+    for (const score of ["score): 58/100", "adoptionScore): 5/100", "threatScore): 2/100", "feasibilityScore): 7/100"]) {
       expect(prompt).toContain(`Primary score (${score}`);
     }
     expect(run).toEqual(before);

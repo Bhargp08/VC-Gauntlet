@@ -146,7 +146,7 @@ describe("Competitor role registration", () => {
   it("registers incumbent instructions and refuses a Chair verdict", () => {
     const stored = registry();
     expect(stored.instructions("competitor")).toBe(COMPETITOR_INSTRUCTIONS);
-    expect(COMPETITOR_INSTRUCTIONS).toContain("not evaluating Venture Gauntlet");
+    expect(COMPETITOR_INSTRUCTIONS).toContain("not evaluating VC Gauntlet");
     const checklist = COMPETITOR_INSTRUCTIONS.slice(COMPETITOR_INSTRUCTIONS.indexOf("PRE-SUBMIT CHECKLIST"));
     expect(COMPETITOR_INSTRUCTIONS.indexOf("PRE-SUBMIT CHECKLIST")).toBeGreaterThan(
       COMPETITOR_INSTRUCTIONS.indexOf("You never return a final committee verdict."),
@@ -192,7 +192,7 @@ describe("Competitor opening", () => {
       expect(model.calls).toBe(1);
       expect(model.last).toContain("Clinic intake copilot");
       expect(message.speaker).toBe("competitor");
-      expect(message.body).toContain(`COMPETITOR THREAT SCORE: ${score}/10`);
+      expect(message.body).toContain(`COMPETITOR THREAT SCORE: ${score}/100`);
       expect(message.body).toContain("HOW I WOULD CRUSH IT:");
       expect(message.envelope?.competitor).toMatchObject({ threatScore: score, stance });
       expect(message.envelope?.competitor?.founderQuestion).toMatch(/\?$/);
@@ -225,7 +225,7 @@ describe("Competitor opening", () => {
 
   it("rejects bad scores, Chair labels, missing attacks, and citations", () => {
     for (const raw of [
-      cardJson("COPYABLE_FEATURE", 11),
+      cardJson("COPYABLE_FEATURE", 101),
       cardJson("COPYABLE_FEATURE", 2.5),
       cardJson("COPYABLE_FEATURE", 3).replace(
         '"positionLabel":"COPYABLE_FEATURE"',
@@ -453,8 +453,8 @@ describe("Competitor hard-validation reasons", () => {
     },
     {
       reason: "competitor.threat_score.out_of_range",
-      raw: cardJson("COPYABLE_FEATURE", 11),
-      includes: ["threatScore", "0 to 10", "11"],
+      raw: cardJson("COPYABLE_FEATURE", 101),
+      includes: ["threatScore", "0 to 100", "101"],
     },
     {
       reason: "competitor.stance.not_string",

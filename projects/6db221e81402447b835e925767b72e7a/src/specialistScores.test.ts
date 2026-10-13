@@ -54,7 +54,7 @@ describe.each(["customer", "engineer"] as const)("%s numeric score compatibility
 
   it("rejects malformed supplied scores on both stages", () => {
     for (const stage of ["assessment", "rebuttal"] as const) {
-      for (const score of [-1, 11, 4.5, "7", true, ["7"], null]) {
+      for (const score of [-1, 101, 4.5, "7", true, ["7"], null]) {
         expect(parseContribution(role, stage, response(field, score)).ok).toBe(false);
       }
     }
@@ -67,7 +67,7 @@ describe.each(["customer", "engineer"] as const)("%s numeric score compatibility
       expect(prompt.ok).toBe(true);
       if (!prompt.ok) throw new Error(prompt.error.message);
       expect(prompt.system).toContain(`fields.${field}`);
-      expect(prompt.system).toContain("integer from 0 to 10");
+      expect(prompt.system).toContain("integer from 0 to 100");
       expect(prompt.system).toContain("When changed is false, retain the opening score");
     }
   });
@@ -84,8 +84,8 @@ describe.each(["customer", "engineer"] as const)("%s numeric score compatibility
     expect(revised.value.messages[0]).toEqual(opening.value.messages[0]);
     expect(getPrimaryScore(revised.value.messages[1].envelope!)).toBe(4);
     const context = renderContext(contextSnapshot(revised.value));
-    expect(context).toContain(`Primary score (${field}): 8/10`);
-    expect(context).toContain(`Primary score (${field}): 4/10`);
+    expect(context).toContain(`Primary score (${field}): 8/100`);
+    expect(context).toContain(`Primary score (${field}): 4/100`);
   });
 
   it("rejects a changed score labelled unchanged and keeps the failed turn retryable", () => {

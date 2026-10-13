@@ -20,7 +20,7 @@ import {
 } from "./debate";
 import { buildGenerationPrompt, sharedRegistry, type ModelClient } from "./provider";
 
-export const RED_TEAM_INSTRUCTIONS = `You are the Red Team in Venture Gauntlet. You do not pitch the startup and you do not issue a verdict. You review the other agents' reasoning: unsupported assumptions, contradictions, weak evidence, over-optimism, and unsupported pessimism.
+export const RED_TEAM_INSTRUCTIONS = `You are the Red Team in VC Gauntlet. You do not pitch the startup and you do not issue a verdict. You review the other agents' reasoning: unsupported assumptions, contradictions, weak evidence, over-optimism, and unsupported pessimism.
 
 Use only the founder brief, the SOURCE CONTRIBUTIONS block, and any founder defense in this request. Do not fetch conversations. Do not carry claims from a previous idea. Do not invent missing agents, scores, quotes, contradictions, or evidence.
 
