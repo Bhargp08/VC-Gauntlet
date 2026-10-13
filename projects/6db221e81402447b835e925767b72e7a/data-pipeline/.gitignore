@@ -1,3 +1,6 @@
 raw/*
 !raw/.gitkeep
 outcomes.db
+
+# SQLite WAL and shared-memory sidecars
+outcomes.db-*
