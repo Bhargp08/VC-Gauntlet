@@ -585,3 +585,329 @@ represent asset purchases or other changes in control. SIC identifies current
 blank-check filers and may miss former SPACs. As-of limits use filing dates,
 not event timestamps. Complete history and historical searches make an all-years
 run potentially expensive; bounded dates and reusable caches reduce requests.
+
+## Failure-tag corpus — Engineer preparation (Issue #19)
+
+Status: loader and Step 0 verified; the user supplied both contact headers.
+The SEC public importer completed successfully. Wikidata finished its full
+discovery scan with 17 missing-detail gaps (exit 1), described below. Source
+collection prepared 17 matched closed-company texts. Product manually
+authored the draft; the verified loader inserted 30 tags with zero
+verification skips and a rerun skipped all 30 duplicates. Product tagging and the
+real 20-tag acceptance output have not happened.
+
+### Existing importers and local coverage
+
+Ran the already-merged `scripts/ingest_yc.ts`, unmodified, with Node 24:
+
+```bash
+node --use-env-proxy data-pipeline/scripts/ingest_yc.ts
+```
+
+Live results: 6,288 companies created; 1,089 closed, 832 acquired, 4,367
+operating. Ten name/year collisions were handled by the existing importer;
+zero records skipped. The specific YC source was
+[YC directory JSON](https://yc-oss.github.io/api/companies/all.json).
+No company importer code was added or changed.
+
+The approved order remains YC → Wikidata → EDGAR public. Wikidata requires
+`WIKIDATA_USER_AGENT` with contact details; EDGAR requires `SEC_USER_AGENT`
+with organization and contact email. The user supplied both values on resumption. They are passed only as process
+environment variables, never written into source or tracked configuration.
+Started the already-merged scripts without modifying them:
+
+```bash
+node --use-env-proxy data-pipeline/scripts/ingest_wikidata.ts
+node --use-env-proxy data-pipeline/scripts/ingest_edgar_public.ts
+```
+
+Kaggle is a **known coverage gap**: the raw CSV has not been provided, so
+Kaggle remains empty. This session does not solve that gap. Tagging coverage
+can improve after a later Kaggle import.
+
+### Step 0 and verified loader
+
+`load_tags.ts` validates the entire nonempty taxonomy before writing. It enables
+foreign keys, seeds every pair with `ON CONFLICT DO NOTHING`, then processes
+draft lines in the same `BEGIN IMMEDIATE` transaction. Existing taxonomy
+descriptions stay intact; missing, malformed, invalid, or duplicate-pair
+vocabularies stop the load. Unexpected database errors roll back the transaction.
+
+The local Step 0 command succeeded, loading all 14 vocabulary pairs and no tags:
+
+```bash
+node data-pipeline/scripts/load_tags.ts --taxonomy-only
+```
+
+The full command, after Product writes the draft, is:
+
+```bash
+node data-pipeline/scripts/load_tags.ts
+```
+
+Expected `sources.json` shape (example format only; not a collected source):
+
+```json
+{
+  "company-slug": {
+    "company_id": "canonical UUID from the local database",
+    "source_url": "https://example.com/postmortem"
+  }
+}
+```
+
+Product's `company` may be that slug or the exact canonical company name.
+Exactly one manifest entry must resolve; its ID must exist and be closed.
+Every line also needs a root/final type, an exact taxonomy pair, a quote of
+at least 20 Unicode characters, the exact manifest URL, and a verbatim
+substring of `<slug>.txt`. No quote whitespace normalization occurs. Unsafe
+slugs, unreadable texts, malformed JSON and ambiguous mappings are logged and
+skipped. Confidence is NULL; extracted_by is `product-agent-manual-v1`.
+
+The loader checks existing company/tag/type/quote tuples under the write lock,
+including duplicates within the same draft. Output includes up to 20 newly
+inserted samples with canonical names and quotes, plus `verificationSkipped`,
+`skipReasons`, and a separate `duplicates` count. Fewer than 20 actual inserts
+are reported explicitly; samples are never fabricated. Path overrides are
+available as `--db`, `--taxonomy`, `--sources`, `--draft`, and `--texts`.
+
+### Verification and remaining source work
+
+Six offline behavioral tests passed:
+
+```bash
+node --test data-pipeline/scripts/load_tags.test.ts
+```
+
+They cover partial taxonomy seeding, stored metadata, exact-quote rejection,
+each verification category, unsafe/stale source mappings, rerun deduplication,
+transaction rollback, fail-fast inputs, and the 20-sample output limit. Synthetic
+evidence stays in temporary test databases and is not corpus evidence.
+Continuum is unavailable in this worker; the pipeline does not connect to the UI/API.
+
+Post-mortem source URLs used so far: **none**. As agreed, source collection
+starts after all three existing importers have populated the local DB. Then
+fetch CB Insights, Failory and other matched public retrospectives with curl,
+strip HTML into `raw/postmortems/<slug>.txt`, write `sources.json`, and append
+every specific downloaded URL here. Do not substitute web-tool summaries.
+Product must subsequently read those texts and write `tags_draft.jsonl` by
+hand; the Engineer will run the verified load after the user-triggered handoff.
+
+Raw texts, source manifests, drafts and `outcomes.db` remain gitignored. No API
+key was added and no LLM API was called. Real corpus insertion/skip counts and
+the 20 actual sample tags remain pending; the Step 0 run reported zero draft
+lines, zero inserted tags, zero verification skips, and zero duplicates.
+
+### Public importer continuation
+
+Wikidata and then SEC public were started with their default full coverage
+settings and Node 24 proxy support. These are potentially long-running imports;
+counts will be recorded when they finish. No contact-header value is stored in
+this report or source files. Candidate retrospective discovery has begun, but
+no post-mortem corpus text has been saved before the full importer run finishes.
+
+### Import-run recovery
+
+The original tool execution session was unavailable at the scheduled follow-up,
+and no importer process remained. Completion and exit status therefore cannot
+be claimed. A read-only database check found 897 Wikidata-attributed companies:
+139 closed and 758 unknown, alongside the 6,288 YC rows already reported.
+These are observed partial coverage counts, not a completed Wikidata result.
+
+Resumed the same unmodified Wikidata script, followed by the same unmodified
+SEC public script, in a detached runner. Both still use the user-supplied contact
+headers exclusively in their process environment. Logs and exit codes now write
+to ignored `raw/import-runs/` paths. The runner invokes a one-shot Party follow-up
+on completion, rather than relying on an execution-session handle across turns.
+The full-database precondition for post-mortem collection remains pending.
+
+### Wikidata lock failure and bounded recovery
+
+The durable Wikidata run exited 1 at 00:14 UTC on October 13 with
+`database is locked`, retaining 158,169 Wikidata-attributed companies
+(13,429 closed). It issued 4,309 queries, discovered 194,899 entity rows
+and visited 180,319 unique QIDs before aborting; these are partial-run
+counters, not a completed full import. Five missing-detail entity failures
+were also logged: Q137757917, Q141176352, Q24571595, Q55442854, Q7117233.
+
+A status reader can contend with a rollback-journal writer; this may have
+contributed to the lock failure, but the failing lock owner is unconfirmed.
+Changed only the local DB journal mode to WAL, without editing importer
+logic or schema. Integrity check returned ok and foreign_key_check was empty.
+Added ignore coverage for SQLite WAL/shared-memory sidecars. Retried the
+unchanged Wikidata script once in a durable runner with separate
+`raw/import-runs/wikidata-recovery.log` and `.exit` evidence and a
+completion-triggered wakeup. It must scan again because the existing
+importer has no durable discovery cursor; identity mapping retains existing
+rows. Successful full coverage remains unverified, and missing-detail
+results may remain gaps even after lock recovery.
+
+### User-requested SEC-first scheduling
+
+Paused the live Wikidata recovery process in place at the user request,
+preserving its current in-memory discovery cursor. Verified a separate
+SQLite connection could acquire and release a write transaction while it
+was paused, so the pause does not hold a database write lock. The existing
+SEC run continues unchanged. A detached completion watcher waits on the SEC
+process exit event through a Linux pidfd, then resumes Wikidata via its
+process handle and requests a one-shot Party follow-up. No status polling,
+importer edits, contact-header files, or restarted discovery scan are added.
+If an outstanding network request expires during suspension, the existing
+importer failure-retry policy handles it after resumption. SEC exit status
+and Wikidata completion remain to be verified from durable logs.
+
+### SEC public import completion — October 13, 07:11 UTC
+
+The unchanged existing SEC public importer finished with exit code 0.
+Discovery covered 12,885 distinct company CIKs from 4,840 Form 25 filings,
+32,772 Form 25-NSE filings and 3,604 primary Item 1.03 filings.
+It classified 990 company records as closed and 4,264 as acquired, skipped
+7,631 (4,692 unclassified, 370 Chapter 11 without closure, 709 SPAC,
+1,860 still filing), matched 242 by name, created 5,007 companies and updated
+188. Five ambiguous-name cases and 54 status conflicts were logged.
+Classification counts describe incoming evidence, not final stored statuses;
+existing terminal status preservation can retain another source outcome.
+
+The completion watcher resumed the suspended Wikidata recovery process and
+successfully requested a one-shot follow-up. Wikidata is active again and
+must finish before source collection. No company importer logic was modified.
+The source/identity coverage is still subject to the documented SEC name-only
+matching and bankruptcy/delisting interpretation limits from its original build.
+
+The original sequential-run completion callback reported Wikidata exit 1 and
+SEC exit 0. Verified that exit 1 belongs to the aborted first durable
+Wikidata run, not the active WAL recovery: `wikidata-recovery.exit` is
+absent and its process remains active. Do not treat the original callback
+as completion of the recovery or start corpus collection from it.
+
+### Wikidata recovery completion and coverage gaps
+
+The WAL recovery finished its full discovery loop with exit 1 because of
+17 missing detail results, not a new lock failure. Counters: 8,233 classes
+scanned, 1,035 classes excluded, 12,494 queries issued, 3 retries, 683,494
+discovery rows, 516,370 unique QIDs visited, 280,509 companies created,
+158,195 QID matches, 175 name/year matches, 166 updates, 24,915 closure writes
+and 9 status conflicts. Discovery rows can repeat companies across classes;
+they are not a company count. Source filtering skipped 72,856 entities without
+English labels, 3,392 excluded entities, 1,243 imprecise/missing inception dates,
+18 invalid date orderings and 2,310 name/year update collisions. The retained
+DB contains 438,678 Wikidata-origin companies, including 38,357 closed.
+All importer logic remains unchanged. The accepted local importer-population
+step is performed, but clean Wikidata completion/full detail coverage is not
+claimed. No further full rescan was launched for persistent missing details.
+
+Missing-detail QIDs:
+Q137757917, Q141176352, Q24571595, Q55442854, Q7117233, Q113691064, Q130210574, Q113446744, Q7037800, Q85140373, Q24207757, Q24567076, Q27566435, Q29649944, Q29842243, Q131319986, Q118070913.
+
+### Collected source texts — Product handoff
+
+Prepared 17 company-specific filenames and a slug-keyed sources.json under
+ignored raw/postmortems, using only companies currently closed in this DB.
+Each page was fetched directly with curl, then stripped using Python's standard
+HTMLParser, decoding HTML entities and dropping script/style/noscript/SVG data.
+Block elements became newlines; runs of blank lines were reduced. This is
+mechanical text extraction, not summarization or generated retrospective prose.
+Product must copy quotes from these final TXT files without further whitespace
+changes. Manifest records canonical UUID, display name, exact source URL and
+SHA-256 of the final text. Do not edit saved text after tagging begins.
+
+Names and retrospective subjects were checked. Excluded homonymous interview
+matches (e.g. a form-builder Tally vs a 1949 company, an airline Swoop vs an app,
+and Kolos/Aura/SIP), and success interviews, rather than inventing identity
+links. YC founding years are cohort proxies and need not equal article founding
+years. Netscape is retained as a non-startup retrospective for Product to assess;
+its company/acquisition versus browser-product distinctions must not be guessed.
+
+Corpus sources (one canonical page per company):
+
+| Company | Specific downloaded source |
+|---|---|
+| Atrium | [Retrospective](https://www.failory.com/cemetery/atrium) |
+| Daqri | [Retrospective](https://www.failory.com/cemetery/daqri) |
+| Netscape | [Retrospective](https://www.failory.com/cemetery/netscape) |
+| 99dresses | [Retrospective](https://mixergy.com/interviews/nikki-durkin-99dresses-interview/) |
+| Auctionata | [Retrospective](https://www.failory.com/cemetery/auctionata) |
+| BitPass | [Retrospective](https://www.failory.com/cemetery/bitpass) |
+| Call9 | [Retrospective](https://www.failory.com/cemetery/call9) |
+| Friendster | [Retrospective](https://www.failory.com/cemetery/friendster) |
+| Move Loot | [Retrospective](https://www.failory.com/cemetery/move-loot) |
+| Munchery | [Retrospective](https://www.failory.com/cemetery/munchery) |
+| Shyp | [Retrospective](https://www.failory.com/cemetery/shyp) |
+| SideCar | [Retrospective](https://www.failory.com/cemetery/sidecar) |
+| Theranos | [Retrospective](https://www.failory.com/cemetery/theranos) |
+| Tutorspree | [Retrospective](https://www.failory.com/cemetery/tutorspree) |
+| WOW air | [Retrospective](https://www.failory.com/cemetery/wow-air) |
+| Observa | [Retrospective](https://www.failory.com/interview/observa) |
+| Starsky Robotics | [Retrospective](https://blog.seltzaxmacher.com/the-end-of-starsky-robotics) |
+
+Discovery and supplemental pages fetched:
+
+- [Failory interview index](https://www.failory.com/interview)
+- [Failory cemetery index](https://www.failory.com/cemetery)
+- [99dresses secondary retrospective](https://www.failory.com/cemetery/99dresses)
+  was downloaded for research; the founder interview is the canonical corpus file.
+
+[CB Insights' published post-mortem list](https://www.cbinsights.com/research/startup-failure-post-mortem/)
+was consulted through public search to locate original accounts, but direct curl
+returned HTTP 403. No blocked-page summary or browser-tool prose was saved as
+corpus evidence. Direct CB Insights text remains unavailable; the corpus uses
+accessible Failory retrospectives/interview and original founder sources.
+
+Product must now read the files and write tags_draft.jsonl using exact taxonomy
+pairs and verbatim evidence, leaving unsupported companies untagged. No draft
+was authored by Engineer and no real failure_tags were inserted. Product should
+aim for both root and final tags where supported, without assuming that every
+source provides either. The Engineer will subsequently run the loader and
+report actual insert/skip counts and 20 sample new inserts if evidence supports
+that many. Kaggle remains empty due to the absent raw CSV.
+
+### Final manual draft and verified corpus load
+
+Product read all 17 source texts and wrote 30 draft lines, using canonical
+manifest slugs, exact taxonomy pairs and verbatim quotes of at least 20
+characters. Engineer did not author or reinterpret those tags. Product left
+unsupported root or terminal tags absent. Known evidence limitations include
+secondary retrospective interpretations, browser/company distinctions in
+Netscape, and the 99dresses terminal quote being the interviewer's statement
+rather than the founder speaking. Mechanical verification does not establish
+independent causal truth or Product acceptance.
+
+Executed the unchanged completed loader against the actual local database:
+
+```bash
+node data-pipeline/scripts/load_tags.ts
+```
+
+First-run output:
+
+```json
+{"lines":30,"inserted":30,"verificationSkipped":0,"duplicates":0,"skipReasons":{},"samples":20}
+```
+
+It printed 20 new inserted samples, each including canonical company name,
+tag, tag_type, complete source_quote and source_url. The full captured command
+output is retained in ignored raw/postmortems/load-result.log. All 30 lines
+passed; there are no verification skip reasons to report.
+
+An immediate identical rerun verified actual database deduplication:
+
+```json
+{"lines":30,"inserted":0,"verificationSkipped":0,"duplicates":30,"skipReasons":{},"samples":0}
+```
+
+Each duplicate was logged as already_loaded. No evidence was removed or
+reinserted to manufacture a second sample output. Rerun output is captured
+in ignored raw/postmortems/rerun-result.log.
+
+Independent database verification found exactly 30 rows across 17 companies,
+18 root tags and 12 final tags. These stored type counts differ from Product's
+informal 17-root/13-final summary; all rows retain the draft's actual tag types.
+Every row has NULL confidence and extracted_by=product-agent-manual-v1.
+Taxonomy contains all 14 pairs. Integrity returned ok; foreign_key_check
+was empty. All 17 source-text SHA-256 values still match the manifest.
+No raw texts, draft, local database, logs, sidecars or credentials are tracked.
+The previously passed six loader behavioral tests cover rejection checks,
+rollback, metadata, idempotence and output sample counts; no loader code
+changed after those tests. Importer logic remains unchanged. The 17 Wikidata
+missing-detail gaps, unavailable direct CB Insights download and absent Kaggle
+CSV remain documented coverage limits. No PR is opened in this turn.
