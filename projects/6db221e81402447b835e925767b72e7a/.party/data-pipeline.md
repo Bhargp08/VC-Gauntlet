@@ -41,3 +41,35 @@ helper's equal-rank behavior; Wikidata uses the exported `rank` with its stricte
 policy: no overwrite of YC/SEC public even when unknown, and no equal-rank
 known-status overwrite. Do not assume the helper alone implements every
 importer's status policy. See `data-pipeline/BUILD_REPORT.md` for details.
+
+## Failure-tag verification
+
+Run `node data-pipeline/scripts/load_tags.ts --taxonomy-only` to seed every
+validated taxonomy pair before the manual draft exists. After Product tags,
+run the same command without `--taxonomy-only`. Tests:
+`node --test data-pipeline/scripts/load_tags.test.ts`.
+The loader defaults to ignored `raw/postmortems/sources.json` and
+`tags_draft.jsonl`. Manifest keys are safe lowercase hyphenated slugs; values
+are `{company_id, source_url}`. Draft `company` accepts a manifest slug or
+exact canonical name, resolving exactly one source entry. Local UUIDs are
+specific to the DB; rebuild source mappings after rebuilding that DB.
+Duplicate skips are separate from verification skips. Output samples represent
+only new inserts from that invocation. No database or raw corpus is committed.
+
+For a long live importer run, enable local SQLite WAL mode before concurrent
+status reads. The default rollback journal can allow even read-only aggregate
+checks to block a writer whose connection has no busy timeout. The observed
+Wikidata run aborted with `database is locked`; the exact lock owner was not
+identified. WAL reduces reader/writer contention without changing importer
+logic or schema. Keep `outcomes.db-*` sidecars ignored alongside `outcomes.db`.
+The Wikidata importer has no persisted scan cursor: a recovery rerun re-fetches
+discovery and details while its QID identity mappings retain existing rows.
+
+Manual-tagging source handoff: the ignored `raw/postmortems/sources.json`
+manifest now records display names and text hashes as well as IDs/URLs. Product
+copies quotes directly from final TXT files; never edit or regenerate these
+texts once a draft exists without re-verifying every quote. Avoid attaching a
+homonymous article to a company based only on its slug: compare the company,
+industry and location. In this run CB Insights curl returned 403; report that
+source as unavailable, and use accessible original founder pages rather than
+saving web-tool summaries. All downloaded source URLs belong in BUILD_REPORT.md.
