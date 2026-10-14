@@ -1,5 +1,5 @@
 import type { ChairDecision, Claim, RoleEnvelope, RoleId, SpecialistRole } from "./contract";
-import { isSpecialist } from "./contract";
+import { isSpecialist, SPECIALIST_SCORE_SPECS } from "./contract";
 import type { DebateFailure, DebateMessage, DebateRun, Phase } from "./debate";
 
 type AgentMeta = {
@@ -23,12 +23,6 @@ const agentMeta: AgentMeta[] = [
 const byId = Object.fromEntries(agentMeta.map((agent) => [agent.id, agent])) as Record<RoleId, AgentMeta>;
 
 const SPECIALISTS = ["vc", "customer", "competitor", "engineer"] as const;
-const scoreKeys: Record<SpecialistRole, { key: string; scale: number }> = {
-  vc: { key: "score", scale: 100 },
-  customer: { key: "adoptionScore", scale: 100 },
-  competitor: { key: "threatScore", scale: 100 },
-  engineer: { key: "feasibilityScore", scale: 100 },
-};
 const pointKeys: Record<RoleId, string[]> = {
   vc: ["strongestInvestmentCase", "killShotQuestion", "marketSizeConcern", "first100Users", "defensibilityConcern", "oneLineVerdict"],
   customer: ["pain", "willingnessToPay", "workaround", "switchingCost", "adoptionBarrier"],
@@ -236,20 +230,20 @@ function statusFor(run: DebateRun, role: RoleId, complete: boolean): AgentStatus
 function specialist(run: DebateRun, id: SpecialistRole): AgentView {
   const opening = envelope(run, id, "assessment");
   const rebuttal = envelope(run, id, "rebuttal");
-  const source = scoreKeys[id];
-  const initialScore = numberValue(opening, source.key);
-  const finalScore = numberValue(rebuttal, source.key);
+  const source = SPECIALIST_SCORE_SPECS[id];
+  const initialScore = numberValue(opening, source.field);
+  const finalScore = numberValue(rebuttal, source.field);
   const rebuttalExpected = run.phase === "rebuttals" || run.phase === "founder" || run.phase === "verdict" || run.phase === "complete";
   const complete = rebuttalExpected ? Boolean(rebuttal) : Boolean(opening);
   return {
     ...byId[id],
     initialScore,
     finalScore,
-    scale: source.scale,
+    scale: source.max,
     initialPosition: opening?.positionLabel ?? null,
     finalPosition: rebuttal?.positionLabel ?? null,
     delta: initialScore == null || finalScore == null ? null : finalScore - initialScore,
-    reason: rebuttal?.changeReason?.trim() || null,
+    reason: rebuttal?.changeReason?.trim() || rebuttal?.rationale?.trim() || null,
     status: statusFor(run, id, complete || Boolean(opening)),
     why: whyFrom([opening, rebuttal]),
     movement: movementFor(initialScore, finalScore, opening, rebuttal),
@@ -557,6 +551,7 @@ export const demoRun: DebateRun = {
     message("b1", "vc", "rebuttal", "The initial market is narrower than the headline TAM suggests.", spec("vc", "rebuttal", "MAYBE", { score: 71, report: "The rebuttal narrows the buyer to compliance leads and cuts the score.", strongestInvestmentCase: "Compliance leads already feel the pain.", biggestFundabilityRisk: "Renewal after the audit is unproven." }, "The initial market is narrower than the headline TAM suggests.", "The initial wedge is smaller than the headline market."), `${time}01:25.000Z`),
     message("b2", "customer", "rebuttal", "The proof is strongest when tied to a scheduled compliance event.", spec("customer", "rebuttal", "MAYBE", { adoptionScore: 60, report: "Payment is plausible only when an audit date is already on the calendar." }, "The proof is strongest when tied to a scheduled compliance event.", "Urgency depends on a concrete audit deadline."), `${time}01:41.000Z`),
     message("b3", "competitor", "rebuttal", "Workflow depth can protect the wedge, but it must arrive quickly.", spec("competitor", "rebuttal", "WATCH", { threatScore: 70, report: "The bundling threat is higher once the first workflow is only an export." }, "Workflow depth can protect the wedge, but it must arrive quickly.", "The bundling threat grew after the challenge."), `${time}01:59.000Z`),
+    message("b4", "engineer", "rebuttal", "The connector scope still holds at a narrow first integration.", spec("engineer", "rebuttal", "FEASIBLE", { feasibilityScore: 80, report: "Nothing in the challenge touched delivery scope, so the build plan is unchanged." }, "The connector scope still holds at a narrow first integration.", "No Red Team challenge targeted feasibility, so the original estimate stands."), `${time}02:05.000Z`),
     message("c1", "chair", "verdict", "PIVOT: prove a paid compliance wedge before pursuing the broader operations platform.", {
       schemaVersion: 1,
       role: "chair",

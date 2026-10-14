@@ -66,13 +66,16 @@ describe("committee view adapter", () => {
         changed: true, changeReason: "The connector requires a production data test.",
       }),
     };
-    const view = toCommitteeView({ ...demoRun, messages: [...demoRun.messages, engineer] });
+    const withoutExistingRebuttal = demoRun.messages.filter((message) => !(message.speaker === "engineer" && message.stage === "rebuttal"));
+    const view = toCommitteeView({ ...demoRun, messages: [...withoutExistingRebuttal, engineer] });
     expect(view.challenges.map((challenge) => challenge.target.id)).toEqual(["vc", "customer", "competitor"]);
     expect(view.rebuttals.map((reply) => reply.agent.id)).toEqual(["vc", "customer", "competitor", "engineer"]);
     expect(view.rebuttals.find((reply) => reply.agent.id === "engineer")).toMatchObject({
       targeted: false, pending: false, response: "The connector estimate now includes normalization.",
     });
-    expect(toCommitteeView(demoRun).rebuttals.find((reply) => reply.agent.id === "engineer")).toMatchObject({pending: true, response: null});
+    expect(toCommitteeView(demoRun).rebuttals.find((reply) => reply.agent.id === "engineer")).toMatchObject({
+      pending: false, targeted: false, response: "The connector scope still holds at a narrow first integration.",
+    });
   });
 
   it("draws a sparse challenge edge to its actual specialist node", () => {
