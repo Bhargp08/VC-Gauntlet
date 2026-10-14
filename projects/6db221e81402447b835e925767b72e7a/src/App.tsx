@@ -12,6 +12,7 @@ import {
 } from "./committee-view";
 import type { DebateRun } from "./debate";
 import { requiredStagesComplete } from "./debate";
+import { ScoreBars, ScoreMove } from "./ScoreChanges";
 
 type Mode = "live" | "demo";
 type ApiBody = {
@@ -33,23 +34,6 @@ function AgentMark({ agent }: { agent: { icon: string; label: string; color: str
 
 function Stepper({ stages }: { stages: CommitteeView["stages"] }) {
   return <nav className="stepper" aria-label="Committee progress">{stages.map((stage) => <div className={`step ${stage.state}`} key={stage.label}><i aria-hidden="true" /><span>{stage.label}</span></div>)}</nav>;
-}
-
-function ScoreMove({ agent }: { agent: AgentView }) {
-  if (agent.movement === "pending") return <span className="position-move">Revision pending</span>;
-  if (agent.initialScore == null || agent.finalScore == null) {
-    if (!agent.initialPosition && !agent.finalPosition) return <span className="position-move">Score unavailable</span>;
-    return <span className="position-move">{agent.initialPosition ?? "—"} → {agent.finalPosition ?? agent.initialPosition ?? "—"}</span>;
-  }
-  const delta = agent.delta ?? 0;
-  return <span className={`score-move ${delta === 0 ? "flat" : delta > 0 ? "up" : "down"}`}>{agent.initialScore} <b>→</b> {agent.finalScore} <em>{delta === 0 ? "—" : delta > 0 ? "↑" : "↓"}</em><small>/{agent.scale}</small></span>;
-}
-
-function ScoreBars({ agent }: { agent: AgentView }) {
-  if (agent.initialScore == null || agent.finalScore == null) {
-    return <div className="fallback-score">{agent.initialScore != null && <strong>{agent.initialScore}/{agent.scale}</strong>}<ScoreMove agent={agent} />{agent.movement === "pending" ? <small>Final score is not in yet</small> : <small>Score unavailable in this run</small>}</div>;
-  }
-  return <div className="score-bars"><div><span>Initial</span><i><b style={{ width: `${(agent.initialScore / agent.scale) * 100}%` }} /></i><strong>{agent.initialScore}/{agent.scale}</strong></div><div><span>Final</span><i><b style={{ width: `${(agent.finalScore / agent.scale) * 100}%` }} /></i><strong>{agent.finalScore}/{agent.scale}</strong></div><ScoreMove agent={agent} /></div>;
 }
 
 function Why({ why }: { why: WhyView | null }) {
@@ -102,7 +86,7 @@ async function postDebate(path: string, payload: unknown, signal: AbortSignal): 
 }
 
 export function App() {
-  const [mode, setMode] = useState<Mode>("live");
+  const [mode, setMode] = useState<Mode>(() => new URLSearchParams(window.location.search).get("mode") === "demo" ? "demo" : "live");
   const [brief, setBrief] = useState<IdeaBrief>(emptyBrief);
   const [errors, setErrors] = useState<BriefFieldError[]>([]);
   const [run, setRun] = useState<DebateRun | null>(null);
@@ -211,7 +195,7 @@ export function App() {
     setErrors([]);
   }
 
-  function switchMode() {
+  function switchMode(nextMode: Mode) {
     resetEpoch();
     setNotice(null);
     setExpired(false);
@@ -219,7 +203,7 @@ export function App() {
     setRevealed(0);
     setScreen(0);
     setDraft("");
-    if (mode === "live") {
+    if (nextMode === "demo") {
       setRun(null);
       setMode("demo");
       return;
@@ -227,6 +211,15 @@ export function App() {
     setMode("live");
     setRun(null);
   }
+
+  useEffect(() => {
+    const onNavigation = () => {
+      const nextMode = new URLSearchParams(window.location.search).get("mode") === "demo" ? "demo" : "live";
+      if (nextMode !== mode) switchMode(nextMode);
+    };
+    window.addEventListener("popstate", onNavigation);
+    return () => window.removeEventListener("popstate", onNavigation);
+  }, [mode]);
 
   async function submitLive() {
     const checked = validateBrief(brief);
@@ -327,10 +320,6 @@ export function App() {
   return <main className="gauntlet">
     <header className="hero">
       <p>VC Gauntlet <span>— AI investment committee</span></p>
-      <div className="button-row">
-        <button className="ghost" onClick={switchMode}>{mode === "live" ? "Use demo data" : "Back to live"}</button>
-        <button className="ghost" onClick={() => mode === "demo" ? (setScreen(0), setRevealed(0)) : resetLive()}>New brief</button>
-      </div>
     </header>
     {mode === "demo" && <p className="mode-banner" role="status">Demo mode — sample committee data, not this idea’s live debate.</p>}
     {notice && <p className="failure-banner" role="alert">{notice}{mode === "live" && run?.failure && !expired && <button onClick={retry} disabled={busy}>Retry failed step</button>}{expired && <button onClick={() => resetLive(brief)}>Start again</button>}</p>}
