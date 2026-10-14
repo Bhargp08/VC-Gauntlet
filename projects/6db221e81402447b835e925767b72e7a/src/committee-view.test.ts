@@ -57,6 +57,35 @@ describe("committee view adapter", () => {
     expect(view.decisionCards.some((card) => card.title === "Recommended pivot")).toBe(true);
   });
 
+  it("exposes every recorded rebuttal independently of historical three-role challenges", () => {
+    const engineer = { ...demoRun.messages.find((message) => message.speaker === "engineer")!,
+      id: "engineer-rebuttal", stage: "rebuttal" as const,
+      body: "The connector estimate now includes normalization.",
+      envelope: envelope("engineer", "rebuttal", { feasibilityScore: 7 }, {
+        summary: "The connector estimate now includes normalization.", positionLabel: "FEASIBLE",
+        changed: true, changeReason: "The connector requires a production data test.",
+      }),
+    };
+    const view = toCommitteeView({ ...demoRun, messages: [...demoRun.messages, engineer] });
+    expect(view.challenges.map((challenge) => challenge.target.id)).toEqual(["vc", "customer", "competitor"]);
+    expect(view.rebuttals.map((reply) => reply.agent.id)).toEqual(["vc", "customer", "competitor", "engineer"]);
+    expect(view.rebuttals.find((reply) => reply.agent.id === "engineer")).toMatchObject({
+      targeted: false, pending: false, response: "The connector estimate now includes normalization.",
+    });
+    expect(toCommitteeView(demoRun).rebuttals.find((reply) => reply.agent.id === "engineer")).toMatchObject({pending: true, response: null});
+  });
+
+  it("draws a sparse challenge edge to its actual specialist node", () => {
+    const copy = structuredClone(demoRun);
+    const red = copy.messages.find((message) => message.speaker === "red_team")!;
+    red.envelope!.fields.challengeTarget = ["engineer"];
+    red.envelope!.fields.challengeStatus = ["substantive"];
+    const view = toCommitteeView(copy);
+    const engineer = view.network.nodes.find((node) => node.id === "engineer")!;
+    expect(view.network.edges[0].target).toBe("engineer");
+    expect(view.network.edges[0].path).toContain(`${engineer.x} 118`);
+  });
+
   it("degrades optional specialist scores to positions", () => {
     const view = toCommitteeView(demoRunWithoutOptionalScores);
     const customer = view.specialists.find((agent) => agent.id === "customer");

@@ -8,6 +8,7 @@ import {
   type AgentView,
   type CommitteeView,
   type WhyView,
+  type RebuttalView,
 } from "./committee-view";
 import type { DebateRun } from "./debate";
 import { requiredStagesComplete } from "./debate";
@@ -54,6 +55,19 @@ function ScoreBars({ agent }: { agent: AgentView }) {
 function Why({ why }: { why: WhyView | null }) {
   if (!why || (!why.report && why.points.length === 0 && !why.risk && why.assumptions.length === 0 && why.changes.length === 0)) return null;
   return <details className="why"><summary>Why</summary>{why.report && <p className="why-report">{why.report}</p>}{why.points.length > 0 && <ol>{why.points.map((point) => <li key={point}>{point}</li>)}</ol>}{why.risk && <p><b>Biggest risk.</b> {why.risk}</p>}{why.assumptions.length > 0 && <ul>{why.assumptions.map((claim) => <li key={`${claim.grounding}-${claim.statement}`}><span>{claim.grounding.replaceAll("_", " ")}</span>{claim.statement}{claim.evidenceNote ? ` — ${claim.evidenceNote}` : ""}</li>)}</ul>}{why.changes.length > 0 && <div>{why.changes.map((change) => <p key={change}>{change}</p>)}</div>}</details>;
+}
+
+export function SpecialistResponses({ responses }: { responses: RebuttalView[] }) {
+  return <section className="specialist-rebuttals" aria-label="Specialist rebuttals">
+        <h2>Every specialist’s response</h2>
+        <div className="rebuttal-grid">{responses.map((rebuttal) => <article className="rebuttal-card" key={rebuttal.agent.id}>
+          <div className="card-top"><AgentMark agent={rebuttal.agent} /><span>{rebuttal.targeted ? "Challenged" : "No direct challenge"}</span></div>
+          <p>{rebuttal.pending ? rebuttal.agent.status === "failed" ? "Response failed. Retry the contribution to continue." : "Rebuttal not recorded yet." : rebuttal.response}</p>
+          <ScoreMove agent={rebuttal.agent} />
+          {rebuttal.agent.reason && <p>{rebuttal.agent.reason}</p>}
+          <Why why={rebuttal.agent.why} />
+        </article>)}</div>
+      </section>;
 }
 
 function AgentCard({ agent }: { agent: AgentView }) {
@@ -343,13 +357,14 @@ export function App() {
     {screen === 1 && <section className="screen">
       <div className="screen-intro"><p className="kicker">Six independent views</p><h1>Committee is taking positions.</h1><p>Scores and reports appear only after that agent’s real contribution is recorded.</p></div>
       <div className="agent-grid">{view.agents.map((agent) => <AgentCard key={agent.id} agent={agent} />)}</div>
-      <button className="primary" disabled={mode === "live" && !view.challenges.length} onClick={() => setScreen(2)}>Start the debate <span>→</span></button>
+      <button className="primary" disabled={mode === "live" && !run?.messages.some((message) => message.speaker === "red_team")} onClick={() => setScreen(2)}>Start the debate <span>→</span></button>
     </section>}
     {screen === 2 && <section className="screen debate-screen">
       <div className="screen-intro"><p className="kicker">Red Team cross-examination</p><h1>The uncomfortable questions.</h1></div>
-      {visibleChallenges.length === 0 && <p className="waiting">{view.challenges.length ? "Reveal the first recorded challenge." : "No Red Team challenge is recorded yet."}</p>}
+      {visibleChallenges.length === 0 && <p className="waiting">{view.challenges.length ? "Reveal the first recorded challenge." : run?.messages.some((message) => message.speaker === "red_team") ? "No substantive Red Team challenges were recorded." : "No Red Team challenge is recorded yet."}</p>}
       {visibleChallenges.map((challenge) => <article className="challenge-card" key={challenge.slot}><div className="challenge-route"><AgentMark agent={challenge.challenger} /><b>→</b><AgentMark agent={challenge.target} /></div><blockquote>{challenge.claim ? `“${challenge.claim}”` : "Claim unavailable for this slot."}</blockquote>{challenge.challengeWhy && <p>{challenge.challengeWhy}</p>}<p className="response">{challenge.responsePending ? "Rebuttal not recorded yet." : challenge.response}</p>{challenge.responsePending ? <span className="position-move">Revision pending</span> : <ScoreMove agent={challenge.target} />}<Why why={challenge.challenger.id === "red_team" ? view.agents.find((agent) => agent.id === "red_team")?.why ?? null : null} /><Why why={challenge.target.why} /></article>)}
       <div className="network"><h2>Points under pressure</h2><svg viewBox="0 0 760 230" role="img" aria-label="Debate network diagram">{view.network.nodes.map((node) => <g key={node.id}><circle cx={node.x} cy={node.y} r="30" fill={node.color} /><text x={node.x} y={node.y + 4} textAnchor="middle">{node.short}</text></g>)}{view.network.edges.filter((edge) => visibleChallenges.some((challenge) => challenge.slot === edge.slot)).map((edge) => <g key={`${edge.slot}-${edge.target}`}><path d={edge.path} /><text x={edge.labelX} y={edge.labelY}>{edge.label}</text></g>)}</svg></div>
+      <SpecialistResponses responses={view.rebuttals} />
       <div className="button-row">
         <button className="ghost" disabled={revealed >= view.challenges.length} onClick={() => setRevealed((value) => value + 1)}>Next challenge</button>
         <button className="primary" disabled={!founderReady || revealed < view.challenges.length} onClick={() => setScreen(3)}>Founder pause <span>→</span></button>
@@ -371,6 +386,7 @@ export function App() {
       <div className="verdict-grid"><section className="radar-card"><h2>Decision geometry</h2>{view.radar ? <Radar values={view.radar} /> : <p>Chair dimension scores are unavailable.</p>}</section><section className="decision-cards">{view.decisionCards.map((card) => <article key={card.title}><h2>{card.title}</h2><p>{card.content}</p></article>)}{view.agents.find((agent) => agent.id === "chair") && <Why why={view.agents.find((agent) => agent.id === "chair")?.why ?? null} />}</section></div>
       <section className="risk-card"><h2>Kill risks to solve</h2>{view.killRisks == null ? <p>Kill risks unavailable.</p> : view.killRisks.map((risk) => <p key={risk}>× {risk}</p>)}</section>
       <section className="changed"><div><p className="kicker">What changed</p><h2>Every position, before and after.</h2></div><div className="score-list">{view.specialists.map((agent) => <article key={agent.id}><AgentMark agent={agent} /><ScoreBars agent={agent} />{agent.reason && <p>{agent.reason}</p>}</article>)}</div></section>
+      <button className="ghost" onClick={() => setScreen(2)}>Review specialist responses</button>
       <button className="primary" onClick={() => mode === "demo" ? (setScreen(0), setRevealed(0)) : resetLive()}>Run another idea <span>↻</span></button>
     </section>}
   </main>;

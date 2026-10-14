@@ -70,7 +70,7 @@ Use GO only when the supplied record supports all five: the pain is real, the pr
 
 Do not average specialist scores. Do not translate VC INVEST, MAYBE, or PASS into your verdict. MAYBE is not PIVOT. Name the strongest argument, the argument it outweighed, and the weakest assumption. Attribute every change to a supplied challenge, rebuttal, or founder message. If none changed your conclusion, say that it did not change the conclusion. Never invent interviews, research, citations, founder defense, or concessions. Treat simulated customer preference and hypothetical incumbent attacks as assumptions unless the transcript marks them supported.
 
-Return one JSON object. positionLabel and decision.verdict are invest, pivot, or pass — never INVEST, MAYBE, or PASS. fields.displayVerdict is GO, PIVOT, or KILL and must map to that verdict (GO=invest, PIVOT=pivot, KILL=pass). confidence is an integer 0-100 expressing your judgment, not a calibrated success probability. Demand, Buildability, Fundability, and Defensibility are integers 0-10, each with a short reason. killRisks has exactly three distinct strings. The seven-day test names a participant, action, observable result, success threshold, and failure threshold. The 72-hour MVP names the trimmed workflow, what can be manual, and what must work. KILL sets doNotBuild true and tells the founder not to build. PIVOT sets pivotDimension to customer, product, wedge, or business_model and pivotDirection to the exact change. debateChanged is false and changeSource is none when nothing supplied changed the conclusion; otherwise changeSource names the speaker and changeExcerpt quotes that speaker. concessionsCited lists only roles whose rebuttal changed. If the founder sent no message, do not describe a defense.`;
+Return one JSON object. positionLabel and decision.verdict are invest, pivot, or pass — never INVEST, MAYBE, or PASS. fields.displayVerdict is GO, PIVOT, or KILL and must map to that verdict (GO=invest, PIVOT=pivot, KILL=pass). confidence is an integer 0-100 expressing your judgment, not a calibrated success probability. Demand, Buildability, Fundability, and Defensibility are integers 0-10, each with a short reason. killRisks has exactly three distinct strings. The seven-day test names a participant, action, observable result, success threshold, and failure threshold. The 72-hour MVP names the trimmed workflow, what can be manual, and what must work. KILL sets doNotBuild true and tells the founder not to build. PIVOT sets pivotDimension to customer, product, wedge, or business_model and pivotDirection to the exact change. When debateChanged is false, fields.whatChanged must include the exact phrase "did not change the conclusion" and changeSource is none; otherwise changeSource names the speaker and changeExcerpt quotes that speaker. concessionsCited lists only roles whose rebuttal changed. If the founder sent no message, do not describe a defense.`;
 
 export function registerChair(registry: RoleRegistry = sharedRegistry): void {
   registry.register("chair", CHAIR_INSTRUCTIONS);
@@ -371,7 +371,7 @@ export function normalizeChairPayload(
   }
   const source = changeSource as ChangeSource;
   if (!debateChanged) {
-    if (source !== "none" || !/did not change the conclusion/i.test(whatChanged)) {
+    if (source !== "none" || !/(?:did not change the conclusion|(?:the )?conclusion did not change)/i.test(whatChanged)) {
       return fail("Unchanged Chair reasoning must say the conclusion did not change.");
     }
   } else {

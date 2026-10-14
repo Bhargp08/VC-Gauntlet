@@ -68,7 +68,7 @@ function client(reply: string | ((user: string) => string) | Error): ModelClient
 }
 
 function baseFields(extra: Record<string, unknown> = {}) {
-  return {
+  const fields: Record<string, unknown> = {
     challengeStatus: ["unavailable", "unavailable", "unavailable"],
     challengeTarget: ["unavailable", "unavailable", "unavailable"],
     challengeSource: ["unavailable", "unavailable", "unavailable"],
@@ -95,6 +95,17 @@ function baseFields(extra: Record<string, unknown> = {}) {
     reviewComplete: true,
     ...extra,
   };
+  const oldTargets = fields.challengeTarget as string[];
+  const keys = ["challengeStatus", "challengeSource", "challengeClaim", "challengeAnchor", "challengeWhy", "challengeMust", "challengeUnavailable"];
+  for (const key of keys) {
+    const values = fields[key] as string[];
+    fields[key] = SPECIALIST_ROLES.map((role) => {
+      const index = oldTargets.indexOf(role);
+      return index >= 0 ? values[index] : key === "challengeUnavailable" ? `No supportable ${role} claim was supplied.` : "unavailable";
+    });
+  }
+  fields.challengeTarget = [...SPECIALIST_ROLES];
+  return fields;
 }
 
 function payload(summary: string, fields: Record<string, unknown>, assumptions?: unknown) {
@@ -119,26 +130,29 @@ const clinicSources = [
 
 function clinicReply(summary = "The fundability claim treats an unsourced market figure as demand."): string {
   return payload(summary, baseFields({
-    challengeStatus: ["substantive", "substantive", "substantive"],
-    challengeTarget: ["vc", "customer", "competitor"],
-    challengeSource: ["vc-1", "cu-1", "co-1"],
+    challengeStatus: ["substantive", "substantive", "substantive", "substantive"],
+    challengeTarget: ["vc", "customer", "competitor", "engineer"],
+    challengeSource: ["vc-1", "cu-1", "co-1", "en-1"],
     challengeClaim: [
       "The total market is $50B is being treated as reachable demand.",
       "WILLINGNESS TO PAY: LOW is asserted without a purchase attempt.",
       "A feature I can ship in a sprint is not proof buyers will switch.",
+      "A weekend project estimate lacks an integration test.",
     ],
-    challengeAnchor: ["total market is $50B", "WILLINGNESS TO PAY: LOW", "ship in a sprint"],
+    challengeAnchor: ["total market is $50B", "WILLINGNESS TO PAY: LOW", "ship in a sprint", "weekend project"],
     challengeWhy: [
       "A category total is not addressable demand, and no source was supplied.",
       "An unsourced refusal does not establish that buyers reject a stated price.",
       "Ability to copy does not show an incumbent will ship and displace this.",
+      "No integration test supports the delivery estimate.",
     ],
     challengeMust: [
       "A sourced reachable-market estimate must survive a buyer count.",
       "Target buyers must reject a stated price after a real comparison.",
       "An incumbent must ship an equivalent and take the same buyers.",
+      "A working connector must survive a representative integration test.",
     ],
-    challengeUnavailable: ["unavailable", "unavailable", "unavailable"],
+    challengeUnavailable: ["unavailable", "unavailable", "unavailable", "unavailable"],
     contradictionStatus: "present",
     contradictionAgents: ["vc", "customer"],
     contradictionSources: ["vc-1", "cu-1"],
@@ -162,10 +176,10 @@ describe("Red Team role", () => {
     if (!prompt.ok) return;
     expect(prompt.user).toContain("Clinic intake copilot");
     expect(prompt.user).toContain("id: vc-1");
-    expect(prompt.system).toContain("INVEST, MAYBE, or PASS");
+    expect(prompt.system).not.toContain("VC assessments and rebuttals");
   });
 
-  it("returns a provider envelope with the seven sections in order", async () => {
+  it("returns a provider envelope with the eight sections in order", async () => {
     const result = await generateRedTeamReview(request(clinicSources), client(clinicReply()), registry());
     expect(result.ok).toBe(true);
     if (!result.ok) return;
@@ -178,8 +192,8 @@ describe("Red Team role", () => {
     expect(envelope.value.positionLabel).toBe("challenge");
     expect(envelope.value.summary.endsWith(".")).toBe(true);
     expect(presentationOrderValid(result.presentation)).toBe(true);
-    expect(envelope.value.fields.sourceRefs).toEqual(["vc-1", "cu-1", "co-1"]);
-    expect(envelope.value.fields.targetedRoles).toEqual(["vc", "customer", "competitor"]);
+    expect(envelope.value.fields.sourceRefs).toEqual(["vc-1", "cu-1", "co-1", "en-1"]);
+    expect(envelope.value.fields.targetedRoles).toEqual([...SPECIALIST_ROLES]);
     expect(String(envelope.value.fields.questions)).toContain("stated price");
     expect(result.presentation).toContain("Target Agent: VC");
     expect(result.presentation).toContain("VC and Customer disagree");
@@ -187,52 +201,15 @@ describe("Red Team role", () => {
     expect(result.presentation).not.toContain("replacement score of");
   });
 
-  it("accepts two challenges against one agent and an unavailable third slot", async () => {
-    const raw = payload(
-      "Only two claims are supportable, so the third slot stays empty.",
-      baseFields({
-        challengeStatus: ["substantive", "substantive", "unavailable"],
-        challengeTarget: ["vc", "vc", "unavailable"],
-        challengeSource: ["vc-1", "vc-1", "unavailable"],
-        challengeClaim: [
-          "The total market is $50B is not reachable demand.",
-          "The first hundred users are still unproven in this claim.",
-          "unavailable",
-        ],
-        challengeAnchor: ["total market is $50B", "first hundred users", "unavailable"],
-        challengeWhy: [
-          "No source converts the category total into buyers who can be reached.",
-          "The position stays generous while the first hundred users are still unproven.",
-          "unavailable",
-        ],
-        challengeMust: [
-          "A sourced reachable-market estimate must survive a buyer count.",
-          "The score must be tied to a channel the founder can actually name.",
-          "unavailable",
-        ],
-        challengeUnavailable: ["unavailable", "unavailable", "The third assessment adds no distinct claim."],
-        revisionWarranted: true,
-        revisionTarget: "vc",
-        revisionPosition: "MAYBE",
-        revisionReason: "MAYBE is ahead of the evidence and should be marked provisional.",
-      }),
-    );
-    const sources = [
-      source(
-        "vc-1",
-        "vc",
-        "The total market is $50B so this is fundable. The first hundred users are still unproven.",
-        "MAYBE",
-        72,
-      ),
-      ...clinicSources.slice(1),
-    ];
-    const result = await generateRedTeamReview(request(sources), client(raw), registry());
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    expect(result.presentation).toContain("Target Agent: unavailable");
-    expect(result.presentation).toContain("The third assessment adds no distinct claim.");
-    expect(result.presentation).not.toContain("Engineer claims");
+  it("rejects duplicate-role challenges instead of silently leaving Engineer uncovered", async () => {
+    const parsed = JSON.parse(clinicReply());
+    parsed.fields.challengeTarget[3] = "vc";
+    parsed.fields.challengeSource[3] = "vc-1";
+    parsed.fields.challengeAnchor[3] = "this is fundable";
+    parsed.fields.challengeClaim[3] = "this is fundable is an unsupported conclusion.";
+    const result = await generateRedTeamReview(request(clinicSources), client(JSON.stringify(parsed)), registry());
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.message).toContain("once each");
   });
 
   it("discloses missing assessments inside the required format", async () => {
@@ -318,6 +295,93 @@ describe("Red Team role", () => {
     if (!accepted.ok) return;
     expect(accepted.presentation).toContain("no contradiction");
     expect(accepted.presentation).toContain("No revision is warranted");
+  });
+});
+
+describe("role coverage regressions", () => {
+  function permutations<T>(items: T[]): T[][] {
+    return items.length === 0 ? [[]] : items.flatMap((item, index) =>
+      permutations(items.filter((_, at) => at !== index)).map((tail) => [item, ...tail]));
+  }
+
+  it("reviews every specialist across all 24 assessment orderings", async () => {
+    const counts = Object.fromEntries(SPECIALIST_ROLES.map((role) => [role, 0]));
+    for (const ordered of permutations(clinicSources)) {
+      const model = client(clinicReply());
+      const result = await generateRedTeamReview(request(ordered), model, registry());
+      expect(result.ok).toBe(true);
+      if (!result.ok) continue;
+      const fields = JSON.parse(result.raw).fields;
+      expect(fields.challengeTarget).toEqual([...SPECIALIST_ROLES]);
+      for (const role of fields.targetedRoles) counts[role] += 1;
+      for (const [index, role] of SPECIALIST_ROLES.entries()) {
+        const supplied = ordered.find((item) => item.role === role)!;
+        expect(model.prompts[0]).toContain(`Slot ${index + 1}: ${role}; source id: ${supplied.id}`);
+        expect(model.prompts[0]).toContain("fields.reviewComplete must be true; fields.missingAssessments must be []");
+      }
+    }
+    expect(Object.values(counts)).toEqual([24, 24, 24, 24]);
+  });
+
+  it("can question identical unsupported wording from different specialist sources", async () => {
+    const parsed = JSON.parse(clinicReply());
+    parsed.fields.challengeAnchor = SPECIALIST_ROLES.map(() => "delivery requires no validation");
+    parsed.fields.challengeClaim = SPECIALIST_ROLES.map(() => "delivery requires no validation is unsupported.");
+    parsed.fields.contradictionStatus = "none";
+    parsed.fields.contradictionAgents = [];
+    parsed.fields.contradictionSources = [];
+    parsed.fields.contradictionAnchors = [];
+    parsed.fields.contradictionExplanation = "There is no contradiction in the supplied claims.";
+    const identical = clinicSources.map((source) => ({ ...source, text: "delivery requires no validation" }));
+    const result = await generateRedTeamReview(request(identical), client(JSON.stringify(parsed)), registry());
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(JSON.parse(result.raw).fields.targetedRoles).toEqual([...SPECIALIST_ROLES]);
+  });
+
+  it("rejects the former three-role format rather than treating it as full coverage", async () => {
+    const parsed = JSON.parse(clinicReply());
+    for (const key of Object.keys(parsed.fields).filter((key) => key.startsWith("challenge"))) {
+      parsed.fields[key] = parsed.fields[key].slice(0, 3);
+    }
+    const result = await generateRedTeamReview(request(clinicSources), client(JSON.stringify(parsed)), registry());
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.message).toContain("four role-specific");
+  });
+
+  it("retains Engineer's assigned slot without fabricating an unsupported challenge", async () => {
+    const parsed = JSON.parse(clinicReply());
+    for (const key of ["challengeStatus", "challengeSource", "challengeClaim", "challengeAnchor", "challengeWhy", "challengeMust"]) {
+      parsed.fields[key][3] = "unavailable";
+    }
+    parsed.fields.challengeUnavailable[3] = "Engineer supplied only tested facts, with no unsupported delivery estimate.";
+    const result = await generateRedTeamReview(request(clinicSources), client(JSON.stringify(parsed)), registry());
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const fields = JSON.parse(result.raw).fields;
+    expect(fields.challengeTarget).toEqual([...SPECIALIST_ROLES]);
+    expect(fields.targetedRoles).toEqual(["vc", "customer", "competitor"]);
+    expect(result.presentation).toContain("Target Agent: Engineer");
+    expect(result.presentation).toContain("Engineer supplied only tested facts");
+  });
+
+  it("allows a complete evidence review with no substantive challenges and no false targets", async () => {
+    const result = await generateRedTeamReview(request(clinicSources), client(payload("The supplied positions are provisional and need no revision.", baseFields())), registry());
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(JSON.parse(result.raw).fields.targetedRoles).toEqual([]);
+    expect(JSON.parse(result.raw).fields.reviewComplete).toBe(true);
+  });
+
+  it("rejects invented content in an unavailable slot and the wrong role's source", async () => {
+    const unavailable = JSON.parse(clinicReply());
+    unavailable.fields.challengeStatus[3] = "unavailable";
+    unavailable.fields.challengeUnavailable[3] = "No supportable engineering challenge exists.";
+    const wrongSource = JSON.parse(clinicReply());
+    wrongSource.fields.challengeSource[3] = "vc-1";
+    for (const parsed of [unavailable, wrongSource]) {
+      const result = await generateRedTeamReview(request(clinicSources), client(JSON.stringify(parsed)), registry());
+      expect(result.ok).toBe(false);
+    }
   });
 });
 
@@ -535,7 +599,7 @@ describe("context isolation and recovery", () => {
     const before = run.messages.map((message) => message.id);
     const model = client((user) => {
       const id = (role: string) => user.match(new RegExp(`id: (\\S+) role: ${role}`))?.[1] ?? "";
-      return clinicReply().replaceAll("vc-1", id("vc")).replaceAll("cu-1", id("customer")).replaceAll("co-1", id("competitor"));
+      return clinicReply().replaceAll("vc-1", id("vc")).replaceAll("cu-1", id("customer")).replaceAll("co-1", id("competitor")).replaceAll("en-1", id("engineer"));
     });
     const done = await runRedTeamTurn(run, model, registry());
     expect(done.ok).toBe(true);

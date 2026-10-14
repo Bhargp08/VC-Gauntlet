@@ -73,6 +73,28 @@ describe("integrated debate regressions", () => {
     expect(run.messages[2].body).toContain("COMPETITOR THREAT SCORE");
   });
 
+  it("generates and returns the unchallenged Engineer rebuttal through the API", async () => {
+    configure();
+    const complete = founderRun();
+    const review = complete.messages.find((message) => message.speaker === "red_team")!;
+    const run = { ...complete, phase: "rebuttals" as const, messages: complete.messages
+      .filter((message) => !(message.speaker === "engineer" && message.stage === "rebuttal"))
+      .map((message) => message.id === review.id ? { ...message, envelope: { ...message.envelope!, fields: {
+        ...message.envelope!.fields, targetedRoles: ["vc", "customer", "competitor"],
+      } } } : message) };
+    storeRun(run);
+    const provider = vi.fn(async () => response(raw("engineer", false)));
+    vi.stubGlobal("fetch", provider);
+    const result = await call("advance", { runId: run.id });
+    expect(result.status, result.body.error).toBe(200);
+    expect(provider).toHaveBeenCalledOnce();
+    expect(result.body.run?.phase).toBe("founder");
+    expect(result.body.run?.messages.slice(0, run.messages.length)).toEqual(run.messages);
+    expect(result.body.run?.messages.at(-1)?.speaker).toBe("engineer");
+    expect(result.body.run?.messages.at(-1)?.stage).toBe("rebuttal");
+    expect(result.body.run?.messages.filter((message) => message.stage === "rebuttal").map((message) => message.speaker)).toEqual([...SPECIALIST_ROLES]);
+  });
+
   it("rejects an inconsistent VC rebuttal through the API and retries without overwriting openings", async () => {
     configure();
     const complete = founderRun();
@@ -84,9 +106,15 @@ describe("integrated debate regressions", () => {
     expect(failed.status).toBe(502);
     expect(failed.body.run?.failure?.code).toBe("invalid_response");
     expect(failed.body.run?.messages).toEqual(run.messages);
-    vi.stubGlobal("fetch", vi.fn(async () => response(raw("vc", true, { fields }))));
+    let retryPrompt = "";
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
+      retryPrompt = JSON.parse(String(init.body)).messages[1].content;
+      return response(raw("vc", true, { fields }));
+    }));
     const retried = await call("advance", { runId: run.id });
     expect(retried.status).toBe(200);
+    expect(retryPrompt).toContain("RETRY VALIDATION FEEDBACK");
+    expect(retryPrompt).toContain(failed.body.error!);
     expect(retried.body.run?.messages.slice(0, run.messages.length)).toEqual(run.messages);
     expect(retried.body.run?.messages.at(-1)?.envelope?.vc?.score).toBe(59);
   });
@@ -108,9 +136,9 @@ describe("integrated debate regressions", () => {
     let prompt = "";
     vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
       prompt = JSON.parse(String(init.body)).messages[1].content;
-      const unavailable = Object.fromEntries(["challengeStatus", "challengeTarget", "challengeSource", "challengeClaim", "challengeAnchor", "challengeWhy", "challengeMust"].map((key) => [key, Array(3).fill("unavailable")]));
+      const unavailable = Object.fromEntries(["challengeStatus", "challengeTarget", "challengeSource", "challengeClaim", "challengeAnchor", "challengeWhy", "challengeMust"].map((key) => [key, Array(4).fill("unavailable")]));
       return response(raw("red_team", undefined, { summary: "Payment and integration evidence remain provisional.", fields: {
-        ...unavailable, challengeUnavailable: Array(3).fill("No further supportable challenge was supplied."),
+        ...unavailable, challengeTarget: [...SPECIALIST_ROLES], challengeUnavailable: Array(4).fill("No further supportable challenge was supplied."),
         contradictionStatus: "none", contradictionAgents: [], contradictionSources: [], contradictionAnchors: [],
         contradictionExplanation: "There is no contradiction in the supplied claims.",
         unansweredQuestion: "Will the target buyer pay a stated price after using the current workaround?",

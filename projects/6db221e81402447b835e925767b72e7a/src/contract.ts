@@ -596,7 +596,9 @@ export function parseContribution(
     if (!Array.isArray(questions) || questions.length === 0) {
       return invalid("Red Team must ask targeted questions.");
     }
-    if (!Array.isArray(targeted) || (targeted.length === 0 && !partial)) {
+    const noSupportableChallenges = Array.isArray(fields.challengeStatus) &&
+      fields.challengeStatus.length > 0 && fields.challengeStatus.every((status) => status === "unavailable");
+    if (!Array.isArray(targeted) || (targeted.length === 0 && !partial && !noSupportableChallenges)) {
       return invalid("Red Team must name the roles it is challenging.");
     }
   }
