@@ -327,6 +327,13 @@ describe("Chair verdicts", () => {
     });
   }
 
+  it("accepts the equivalent unchanged-conclusion wording observed in live output", () => {
+    const result = normalizeChairPayload(ready(), payload("KILL", { whatChanged: "The conclusion did not change.", fields: { finalNote: "Stop. Do not build this wedge." } }));
+    expect(result.ok).toBe(true);
+    const ambiguous = normalizeChairPayload(ready(), payload("KILL", { whatChanged: "The evidence changed the conclusion.", fields: { finalNote: "Stop. Do not build this wedge." } }));
+    expect(ambiguous.ok).toBe(false);
+  });
+
   it("accepts an explicit unchanged conclusion and rejects a blind average", () => {
     const run = ready();
     const held = normalizeChairPayload(run, payload("KILL", {

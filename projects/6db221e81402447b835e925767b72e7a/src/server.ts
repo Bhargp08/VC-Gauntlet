@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { validateBrief } from "./brief";
 import { SPECIALIST_ROLES, createRoleRegistry, type RoleId } from "./contract";
-import { addFounderInput, attachRejectionDebug, beginTurn, completeTurn, createRun, failTurn, publicDebateRun, requestVerdict, retryTurn, type DebateResult, type DebateRun, type RejectionDiagnostic } from "./debate";
+import { addFounderInput, attachRejectionDebug, beginTurn, completeTurn, createRun, failTurn, publicDebateRun, requestVerdict, retryTurn, type DebateResult, type DebateRun, type DebateFailure, type RejectionDiagnostic } from "./debate";
 import { generateContribution, providerStatus, readProviderConfig, createOpenAiClient, withRepairPrompt, type ModelClient } from "./provider";
 import { generateRedTeamReview, redTeamRequestFromRun } from "./redTeam";
 import { ROLE_INSTRUCTIONS } from "./roles";
@@ -103,7 +103,29 @@ async function generateOnce(
   return result;
 }
 
-async function executeTurn(run: DebateRun, role: RoleId, res: ServerResponse): Promise<true> {
+function withValidationFeedback(provider: ModelClient, role: RoleId, failure?: DebateFailure): ModelClient {
+  if (failure?.code !== "invalid_response") return provider;
+  const reminders = [
+    "summary, rationale and positionLabel must be top-level strings; fields is a flat object.",
+    "Return the full required envelope, not only the corrected field.",
+  ];
+  if (role === "vc" || role === "competitor") {
+    reminders.push("Rebuttal quotes belong in fields.challengeReference, never a top-level challengeReference. At stage rebuttal include top-level changed (a JSON boolean, never a string), top-level changeReason (a string), and the full scorecard in fields; neither summary nor a prose claim substitutes for these keys.");
+  }
+  if (role === "competitor") {
+    reminders.push("If naming an incumbent absent from the brief, repeat its exact name in an assumption or unknown claim.");
+  }
+  if (role === "chair") {
+    reminders.push('For an unchanged conclusion, set fields.whatChanged to "The debate did not change the conclusion." and fields.changeSource to "none". KILL requires fields.fatalObjection (a nonempty string naming the objection) and fields.doNotBuild true. Include fields.testParticipant, testAction, testObservable, testSuccess, testFailure and integer testDays from 1 to 7. For KILL fields.finalNote must explicitly say Do not build. decision.decisiveReasons, decision.disagreements, decision.unresolvedRisks and decision.nextSteps are nonempty string arrays. decision.disagreements must name at least two of VC, Customer, Competitor and Engineer from the supplied record, explaining their disagreement or convergence without inventing one.');
+  }
+  return {
+    complete: (input) => provider.complete({ ...input,
+      user: `${input.user}\n\nRETRY VALIDATION FEEDBACK: The previous response was rejected: ${failure.message} Correct the requested JSON format and quoted source references without inventing claims or changing supplied evidence. ${reminders.join(" ")}`,
+    }),
+  };
+}
+
+async function executeTurn(run: DebateRun, role: RoleId, res: ServerResponse, previousFailure?: DebateFailure): Promise<true> {
   const started = beginTurn(run, role);
   if (!started.ok) return send(res, 409, { error: started.error.message, run: started.value });
   storeRun(started.value);
@@ -113,7 +135,7 @@ async function executeTurn(run: DebateRun, role: RoleId, res: ServerResponse): P
     storeRun(failed);
     return send(res, 503, { error: config.error.message, run: failed });
   }
-  const client = createOpenAiClient(config.value);
+  const client = withValidationFeedback(createOpenAiClient(config.value), role, previousFailure);
   const rejections: RejectionDiagnostic[] = [];
   let result: DebateResult;
   try {
@@ -196,6 +218,7 @@ export async function handleDebateApi(req: IncomingMessage, res: ServerResponse)
   }
   // Preserve the failed role before retryTurn clears the failure. In the founder
   // phase there is no ordinary nextRole, so the recorded failure identifies it.
+  const previousFailure = current.failure ?? undefined;
   const role = current.failure?.role ?? nextRole(current);
   if (current.failure) {
     const retried = retryTurn(current);
@@ -203,7 +226,7 @@ export async function handleDebateApi(req: IncomingMessage, res: ServerResponse)
     current = retried.value;
   }
   if (!role) return send(res, 409, { error: "Ask a founder question or request the verdict.", run: current });
-  return executeTurn(current, role, res);
+  return executeTurn(current, role, res, previousFailure);
 }
 
 /** Shared dev/production API boundary. */

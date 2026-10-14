@@ -26,6 +26,21 @@ function run() {
 }
 
 describe("provider access", () => {
+  it("requests a flat envelope and only the active role's scorecard", () => {
+    const registry = createRoleRegistry({ vc: "Assess funding.", engineer: "Assess delivery.", red_team: "Review reasoning." });
+    for (const role of ["vc", "engineer", "red_team"] as const) {
+      const prompt = buildGenerationPrompt(run(), role, "assessment", registry);
+      expect(prompt.ok).toBe(true);
+      if (!prompt.ok) continue;
+      expect(prompt.system).toContain("strings (never objects)");
+      expect(prompt.system).toContain("flat object");
+      if (role === "vc") expect(prompt.system).toContain("fields.investmentPosition matching positionLabel");
+      else expect(prompt.system).not.toContain("VC assessments and rebuttals");
+      if (role === "engineer") expect(prompt.system).toContain("fields.feasibilityScore");
+      expect(prompt.system).not.toContain("Competitor assessments and rebuttals");
+    }
+  });
+
   it("reports missing credentials without inventing a debate", async () => {
     const status = providerStatus({});
     expect(status.configured).toBe(false);

@@ -81,6 +81,12 @@ export type ChallengeView = {
   response: string | null;
   responsePending: boolean;
 };
+export type RebuttalView = {
+  agent: AgentView;
+  targeted: boolean;
+  response: string | null;
+  pending: boolean;
+};
 export type StageView = { label: (typeof stageLabels)[number]; state: StageState };
 export type FounderExchange = { question: string; response: string | null };
 
@@ -93,6 +99,7 @@ export type CommitteeView = {
   agents: AgentView[];
   specialists: AgentView[];
   challenges: ChallengeView[];
+  rebuttals: RebuttalView[];
   prompts: Array<{ label: string; target: AgentMeta }>;
   verdict: string | null;
   confidence: number | null;
@@ -393,8 +400,8 @@ export function toCommitteeView(run: DebateRun | null): CommitteeView {
       movement: "none",
     },
   ];
-  const edges = challenges.map((challenge, index) => {
-    const x = 160 + index * 150;
+  const edges = challenges.map((challenge) => {
+    const x = 160 + specialists.findIndex((agent) => agent.id === challenge.target.id) * 150;
     return {
       target: challenge.target.id,
       slot: challenge.slot,
@@ -413,6 +420,11 @@ export function toCommitteeView(run: DebateRun | null): CommitteeView {
     agents,
     specialists,
     challenges,
+    rebuttals: specialists.map((agent) => {
+      const response = envelope(active, agent.id as SpecialistRole, "rebuttal");
+      return { agent, targeted: challenges.some((challenge) => challenge.target.id === agent.id),
+        response: response?.summary ?? null, pending: !response };
+    }),
     prompts: [
       { label: "Is the market big enough?", target: byId.vc },
       { label: "Will customers pay?", target: byId.customer },

@@ -28,9 +28,11 @@ A simulated or hypothetical customer is not observed willingness to pay. Ability
 
 Return JSON with summary, rationale, assumptions, risks, positionLabel, and fields. summary is one sentence. If any specialist assessment is missing, summary must name each missing role and include the phrase "not a complete committee review". If all four assessments are present, do not use that phrase. positionLabel is "challenge" when the review is complete and "partial" when it is not. Never use invest, pivot, or pass. Never return decision, verdict, citations, sources, replacementScore, revisedScore, or newScore.
 
-fields.challengeStatus, challengeTarget, challengeSource, challengeClaim, challengeAnchor, challengeWhy, challengeMust, and challengeUnavailable are arrays of exactly three strings, in slot order.
+Review every specialist with equal scrutiny, regardless of catalog order. Question unsupported feasibility, dependencies, integration, operational risk and delivery estimates as carefully as market reach, payment and incumbent attacks. Do not prefer early sources or fill the review only with commercial claims.
+
+fields.challengeStatus, challengeTarget, challengeSource, challengeClaim, challengeAnchor, challengeWhy, challengeMust, and challengeUnavailable are arrays of exactly four strings. Slots are permanently assigned in this order: vc, customer, competitor, engineer. challengeTarget must be ["vc", "customer", "competitor", "engineer"] even for unavailable slots. Review each role once; never replace its slot with a second challenge to another role.
 - substantive: challengeStatus "substantive"; challengeTarget is vc, customer, competitor, or engineer; challengeSource is that assessment's id; challengeAnchor is a verbatim fragment of at least 8 characters from that assessment; challengeClaim contains that anchor; challengeWhy and challengeMust are specific; challengeUnavailable is "unavailable".
-- unavailable: challengeStatus "unavailable"; the other six values are "unavailable"; challengeUnavailable is the reason. Use this when a third supportable challenge does not exist. Do not invent a claim to fill the slot.
+- unavailable: challengeStatus "unavailable"; keep challengeTarget as the assigned role; challengeSource, challengeClaim, challengeAnchor, challengeWhy and challengeMust are "unavailable"; challengeUnavailable explains specifically why that role has no supportable challenge or its assessment is missing. Do not invent a claim to fill the slot.
 
 fields.contradictionStatus is "present" or "none".
 - present: contradictionAgents, contradictionSources, and contradictionAnchors each have two entries. The anchors must actually oppose (for example huge market versus will not pay, or easy to build versus incumbents can copy). contradictionExplanation names the disagreement.
@@ -38,7 +40,7 @@ fields.contradictionStatus is "present" or "none".
 
 fields.unansweredQuestion is one question ending in "?".
 fields.revisionWarranted is boolean. If true, revisionTarget is a supplied role and revisionPosition is a score or position that appears in that assessment. revisionReason says why it should be provisional or revised. Do not propose a replacement number. If false, revisionTarget and revisionPosition are "unavailable" and revisionReason says why no revision is warranted.
-fields.missingAssessments lists absent role ids in order vc, customer, competitor, engineer. fields.reviewComplete is true only when none are missing.
+fields.missingAssessments lists absent role ids in order vc, customer, competitor, engineer. fields.reviewComplete is true only when none are missing. An unavailable challenge is not a missing assessment: a complete review can have unavailable slots.
 assumptions use founder_provided, supported_evidence, assumption, or unknown. supported_evidence needs evidenceNote and only for facts the founder or a cited observation actually supplied. Label simulated preferences, copyability, correlated wording, and unsourced market or payment claims as assumption or unknown. risks is a non-empty array.`;
 
 const ROLE_LABEL: Record<SpecialistRole, string> = {
@@ -53,6 +55,7 @@ const HEADERS = [
   "CHALLENGE 1:",
   "CHALLENGE 2:",
   "CHALLENGE 3:",
+  "CHALLENGE 4:",
   "BIGGEST CONTRADICTION:",
   "MOST IMPORTANT UNANSWERED QUESTION:",
   "WHO SHOULD REVISE:",
@@ -93,7 +96,7 @@ export type RedTeamResult =
 
 interface ChallengeSlot {
   status: "substantive" | "unavailable";
-  target: SpecialistRole | null;
+  target: SpecialistRole;
   sourceId: string;
   claim: string;
   anchor: string;
@@ -319,7 +322,7 @@ export function renderRedTeamCard(review: Normalized): string {
   review.challenges.forEach((challenge, index) => {
     lines.push(`CHALLENGE ${index + 1}:`);
     if (challenge.status === "unavailable") {
-      lines.push("Target Agent: unavailable");
+      lines.push(`Target Agent: ${ROLE_LABEL[challenge.target]}`);
       lines.push("Specific Claim: unavailable");
       lines.push(`Why It Is Weak: unavailable — ${challenge.reason}`);
       lines.push("What Must Be True For This Claim To Hold: unavailable");
@@ -390,29 +393,35 @@ function normalize(request: RedTeamRequest, parsed: unknown): RedTeamResult | { 
     }
   }
 
-  const status = stringList(fields.challengeStatus, 3);
-  const target = stringList(fields.challengeTarget, 3);
-  const source = stringList(fields.challengeSource, 3);
-  const claim = stringList(fields.challengeClaim, 3);
-  const anchor = stringList(fields.challengeAnchor, 3);
-  const why = stringList(fields.challengeWhy, 3);
-  const must = stringList(fields.challengeMust, 3);
-  const unavailable = stringList(fields.challengeUnavailable, 3);
+  const status = stringList(fields.challengeStatus, SPECIALIST_ROLES.length);
+  const target = stringList(fields.challengeTarget, SPECIALIST_ROLES.length);
+  const source = stringList(fields.challengeSource, SPECIALIST_ROLES.length);
+  const claim = stringList(fields.challengeClaim, SPECIALIST_ROLES.length);
+  const anchor = stringList(fields.challengeAnchor, SPECIALIST_ROLES.length);
+  const why = stringList(fields.challengeWhy, SPECIALIST_ROLES.length);
+  const must = stringList(fields.challengeMust, SPECIALIST_ROLES.length);
+  const unavailable = stringList(fields.challengeUnavailable, SPECIALIST_ROLES.length);
   if (!status || !target || !source || !claim || !anchor || !why || !must || !unavailable) {
-    return invalid("Red Team must return three challenge slots.");
+    return invalid("Red Team must return four role-specific challenge slots.");
   }
 
   const defense = request.founderDefense?.trim() ?? "";
   const challenges: ChallengeSlot[] = [];
-  const seenAnchors = new Set<string>();
-  for (let i = 0; i < 3; i += 1) {
+  for (let i = 0; i < SPECIALIST_ROLES.length; i += 1) {
+    const assigned = SPECIALIST_ROLES[i];
+    if (roleFrom(target[i]) !== assigned) {
+      return invalid("Challenge slots must review vc, customer, competitor, engineer once each in that order.");
+    }
     if (status[i] === "unavailable") {
       if (!unavailable[i] || unavailable[i] === "unavailable") {
         return invalid("An unavailable challenge slot must include a reason.");
       }
+      if ([source[i], claim[i], anchor[i], why[i], must[i]].some((value) => value !== "unavailable")) {
+        return invalid("An unavailable slot cannot contain a fabricated source or claim.");
+      }
       challenges.push({
         status: "unavailable",
-        target: null,
+        target: assigned,
         sourceId: "unavailable",
         claim: "unavailable",
         anchor: "unavailable",
@@ -431,10 +440,6 @@ function normalize(request: RedTeamRequest, parsed: unknown): RedTeamResult | { 
     if (!hasAnchor(blob(cited), anchor[i]) || !claim[i].toLowerCase().includes(anchor[i].toLowerCase())) {
       return invalid("A challenge must quote or faithfully include a fragment of the cited claim.");
     }
-    if (seenAnchors.has(anchor[i].toLowerCase())) {
-      return invalid("Challenge slots must not repeat the same claim.");
-    }
-    seenAnchors.add(anchor[i].toLowerCase());
     if (why[i].length < 20 || must[i].length < 20) {
       return invalid("Each substantive challenge needs a weakness and a condition.");
     }
@@ -527,7 +532,7 @@ function normalize(request: RedTeamRequest, parsed: unknown): RedTeamResult | { 
 
   const targeted = [
     ...new Set(
-      challenges.flatMap((challenge) => (challenge.target ? [challenge.target] : [])),
+      challenges.flatMap((challenge) => (challenge.status === "substantive" ? [challenge.target] : [])),
     ),
   ];
   const questions = challenges.flatMap((challenge) =>
@@ -543,7 +548,7 @@ function normalize(request: RedTeamRequest, parsed: unknown): RedTeamResult | { 
       revision,
       missing,
       reviewComplete,
-      targetedRoles: targeted.length > 0 ? targeted : request.assessments.map((source) => source.role),
+      targetedRoles: targeted,
       questions: questions.length > 0 ? questions : [question],
       sourceRefs: challenges.flatMap((challenge) =>
         challenge.status === "substantive" ? [challenge.sourceId] : [],
@@ -572,7 +577,7 @@ function rewrite(review: Normalized): { raw: string; presentation: string } {
       reviewComplete: review.reviewComplete,
       missingAssessments: review.missing,
       challengeStatus: slot((challenge) => challenge.status),
-      challengeTarget: slot((challenge) => challenge.target ?? "unavailable"),
+      challengeTarget: slot((challenge) => challenge.target),
       challengeSource: slot((challenge) => challenge.sourceId),
       challengeClaim: slot((challenge) => challenge.claim),
       challengeAnchor: slot((challenge) => challenge.anchor),
@@ -612,7 +617,7 @@ export function buildRedTeamPrompt(
   return {
     ok: true,
     system: prompt.system,
-    user: `${prompt.user}\n\n${catalog(request)}\n\nCite only these source ids. Do not use claims from any other idea.`,
+    user: `${prompt.user}\n\n${catalog(request)}\n\nREVIEW SLOT ASSIGNMENTS\n${SPECIALIST_ROLES.map((role, index) => `Slot ${index + 1}: ${role}; source id: ${request.assessments.find((source) => source.role === role)?.id ?? "unavailable (assessment missing)"}`).join("\n")}\n\nREVIEW COMPLETENESS: fields.reviewComplete must be ${missingRoles(request.assessments).length === 0}; fields.missingAssessments must be ${JSON.stringify(missingRoles(request.assessments))}. This depends on supplied assessments, not on whether challenges are substantive.\n\nCite only these source ids. Do not use claims from any other idea.`,
   };
 }
 
