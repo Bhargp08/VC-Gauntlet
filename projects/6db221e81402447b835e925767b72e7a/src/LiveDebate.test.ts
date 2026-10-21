@@ -184,7 +184,14 @@ describe("Console API controls and URL entries", () => {
     expect(container.querySelectorAll(".app-modes a")).toHaveLength(0);
   });
 
-  it("opens the Committee live at / and hides the two hero controls", async () => {
+  it("opens the live Console at / by default, with no experience links", async () => {
+    await act(async () => root.render(createElement(RootApp)));
+    expect(text()).toContain("Start a live debate");
+    expect(container.querySelectorAll(".app-modes a")).toHaveLength(0);
+  });
+
+  it("opens the Committee live at ?mode=committee and hides the two hero controls", async () => {
+    window.history.replaceState({}, "", "/?mode=committee");
     await act(async () => root.render(createElement(RootApp)));
     expect(text()).toContain("What company should the committee decide on?");
     expect(container.querySelector(".mode-banner")).toBeNull();
@@ -207,6 +214,7 @@ describe("Console API controls and URL entries", () => {
 
   it("keeps Committee live reset reachable through Run another idea", async () => {
     vi.mocked(fetch).mockImplementation(async (path) => ({ ok: true, status: 200, json: async () => path === "/api/provider-status" ? { configured: true } : { run: { ...demoRun, id: "live-test" } } }) as Response);
+    window.history.replaceState({}, "", "/?mode=committee");
     await act(async () => root.render(createElement(RootApp)));
     const inputs = container.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(".idea form input, .idea form textarea");
     for (const [index, value] of Object.values(demoRun.brief).entries()) await enter(inputs[index], value);
@@ -223,6 +231,7 @@ describe("Console API controls and URL entries", () => {
       if (path === "/api/debate/start") return { status: 200, json: async () => ({ run: runAt("assessments") }) } as Response;
       return { status: 404, json: async () => ({ error: "Run expired" }) } as Response;
     });
+    window.history.replaceState({}, "", "/?mode=committee");
     await act(async () => root.render(createElement(RootApp)));
     const inputs = container.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(".idea form input, .idea form textarea");
     for (const [index, value] of Object.values(demoRun.brief).entries()) await enter(inputs[index], value);
