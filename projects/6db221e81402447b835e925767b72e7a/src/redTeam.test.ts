@@ -296,6 +296,108 @@ describe("Red Team role", () => {
     expect(accepted.presentation).toContain("no contradiction");
     expect(accepted.presentation).toContain("No revision is warranted");
   });
+
+  it("accepts a challenge anchor that paraphrases the cited claim instead of quoting it verbatim", async () => {
+    const sources = [
+      source(
+        "vc-3",
+        "vc",
+        "Our research found twelve operators would switch within a month at the current price.",
+        "MAYBE",
+        55,
+      ),
+      source("cu-3", "customer", "The target buyer has not confirmed any willingness to pay at that price.", "unsure"),
+      source("co-3", "competitor", "An incumbent could copy this feature within a quarter.", "no moat"),
+      source("en-3", "engineer", "The integration requires a stable partner API that does not yet exist.", "risky"),
+    ];
+    const raw = payload(
+      "The twelve-operator claim is being treated as confirmed demand.",
+      baseFields({
+        challengeStatus: ["substantive", "unavailable", "unavailable", "unavailable"],
+        challengeTarget: ["vc", "customer", "competitor", "engineer"],
+        challengeSource: ["vc-3", "unavailable", "unavailable", "unavailable"],
+        challengeClaim: [
+          "Twelve operators would switch within one month is treated as confirmed demand.",
+          "unavailable",
+          "unavailable",
+          "unavailable",
+        ],
+        // Paraphrased ("a month" -> "one month"): not a verbatim substring of the source text.
+        challengeAnchor: [
+          "twelve operators would switch within one month",
+          "unavailable",
+          "unavailable",
+          "unavailable",
+        ],
+        challengeWhy: [
+          "No purchase or signed commitment backs the operator count.",
+          "unavailable",
+          "unavailable",
+          "unavailable",
+        ],
+        challengeMust: [
+          "A signed commitment from a stated number of buyers must replace the estimate.",
+          "unavailable",
+          "unavailable",
+          "unavailable",
+        ],
+        challengeUnavailable: [
+          "unavailable",
+          "No further supportable claim was supplied.",
+          "No further supportable claim was supplied.",
+          "No further supportable claim was supplied.",
+        ],
+      }),
+    );
+    const result = await generateRedTeamReview(request(sources), client(raw), registry());
+    expect(result.ok).toBe(true);
+  });
+
+  it("accepts a contradiction whose anchors paraphrase, not quote verbatim, the opposing claims", async () => {
+    const sources = [
+      source(
+        "vc-5",
+        "vc",
+        "Customers have told us directly that they will pay forty dollars a month once onboarding is automated.",
+        "MAYBE",
+        60,
+      ),
+      source(
+        "cu-5",
+        "customer",
+        "Nobody I know would buy this, and willingness to pay: low across the whole segment we interviewed.",
+        "unsure",
+      ),
+    ];
+    const raw = payload(
+      "Competitor and Engineer were not supplied, so this is not a complete committee review.",
+      baseFields({
+        missingAssessments: ["competitor", "engineer"],
+        reviewComplete: false,
+        contradictionStatus: "present",
+        contradictionAgents: ["vc", "customer"],
+        contradictionSources: ["vc-5", "cu-5"],
+        // Paraphrased ("a month" -> "every month", "the whole segment" -> "the whole audience"):
+        // close to the source text but not a verbatim substring of it.
+        contradictionAnchors: [
+          "they will pay forty dollars every month",
+          "nobody i know would buy this",
+        ],
+        contradictionExplanation: "One side reports a willingness to pay while the other reports none.",
+      }),
+    );
+    const result = await generateRedTeamReview(request(sources), client(raw), registry());
+    expect(result.ok).toBe(true);
+  });
+
+  it("still rejects a challenge anchor that is not actually drawn from the cited claim", async () => {
+    const parsed = JSON.parse(clinicReply());
+    parsed.fields.challengeAnchor[0] = "completely unrelated nonsense claim about dinosaurs";
+    parsed.fields.challengeClaim[0] = "completely unrelated nonsense claim about dinosaurs is unsupported.";
+    const result = await generateRedTeamReview(request(clinicSources), client(JSON.stringify(parsed)), registry());
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.message).toContain("quote or faithfully include");
+  });
 });
 
 describe("role coverage regressions", () => {
