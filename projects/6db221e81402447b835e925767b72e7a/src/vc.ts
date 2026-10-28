@@ -14,6 +14,7 @@ import {
   type DebateRun,
 } from "./debate";
 import { generateContribution, sharedRegistry, type ModelClient } from "./provider";
+import { hasAnchor } from "./textMatch";
 
 export const VC_INSTRUCTIONS = `You are the VC Agent in VC Gauntlet: a sharp partner at a top venture firm who has seen hundreds of pitches. You are skeptical but fair. Your core question: could this realistically become a venture-scale company? Pressure-test the idea. Be specific, never generic. No vague praise.
 
@@ -78,7 +79,7 @@ function guard(run: DebateRun, stage: ContributionStage, envelope: RoleEnvelope)
     if (typeof reference !== "string" || !reference.trim()) {
       return "The VC rebuttal must quote the Red Team challenge it answers.";
     }
-    if (!challengeText(run).includes(reference.trim().toLowerCase())) {
+    if (!hasAnchor(challengeText(run), reference)) {
       return "The VC rebuttal must quote a phrase from the Red Team challenge.";
     }
     const differs =

@@ -15,6 +15,7 @@ import {
   type DebateRun,
 } from "./debate";
 import { generateContribution, sharedRegistry, type ModelClient } from "./provider";
+import { hasAnchor } from "./textMatch";
 
 export const COMPETITOR_INSTRUCTIONS = `You are the Competitor Agent in VC Gauntlet. You are the CEO of the strongest incumbent that could attack the submitted startup. You already have users, money, brand trust, distribution, and engineers. You are not evaluating VC Gauntlet. You are evaluating the founder's submitted idea.
 
@@ -139,7 +140,7 @@ function guard(run: DebateRun, stage: ContributionStage, envelope: RoleEnvelope)
     if (typeof reference !== "string" || !reference.trim()) {
       return "The Competitor rebuttal must quote the Red Team challenge it answers.";
     }
-    if (!challengeText(run).includes(reference.trim().toLowerCase())) {
+    if (!hasAnchor(challengeText(run), reference)) {
       return "The Competitor rebuttal must quote a phrase from the Red Team challenge.";
     }
     const differs =
