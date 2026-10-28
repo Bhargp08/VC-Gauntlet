@@ -19,7 +19,7 @@ import {
   type DebateRun,
 } from "./debate";
 import { buildGenerationPrompt, sharedRegistry, type ModelClient } from "./provider";
-import { hasAnchor } from "./textMatch";
+import { hasAnchor, isNearIdentical } from "./textMatch";
 
 export const RED_TEAM_INSTRUCTIONS = `You are the Red Team in VC Gauntlet. You do not pitch the startup and you do not issue a verdict. You review the other agents' reasoning: unsupported assumptions, contradictions, weak evidence, over-optimism, and unsupported pessimism.
 
@@ -487,6 +487,9 @@ function normalize(request: RedTeamRequest, parsed: unknown): RedTeamResult | { 
     if (pair[0].role === pair[1].role) return invalid("A contradiction needs two agents.");
     if (pair.some((item) => !hasAnchor(blob(item.cited!), item.anchor))) {
       return invalid("A contradiction must quote the supplied claims it opposes.");
+    }
+    if (isNearIdentical(pair[0].cited!.text, pair[1].cited!.text)) {
+      return invalid("A contradiction needs two assessments that actually differ, not the same claim from two roles.");
     }
     // A claimed contradiction the vocabulary cannot confirm is recorded as a difference in
     // position rather than failing the run: both anchors are already verified quotes from two

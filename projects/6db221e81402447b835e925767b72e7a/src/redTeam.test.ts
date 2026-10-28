@@ -247,7 +247,7 @@ describe("Red Team role", () => {
     expect(result.presentation).not.toContain("easy to build");
   });
 
-  it("records an unconfirmable contradiction as a difference and still rejects a replacement score", async () => {
+  it("rejects a fabricated contradiction and a replacement score", async () => {
     const compatible = [
       source("vc-2", "vc", "Pain is moderate and the budget owner is unknown.", "MAYBE", 40),
       source("cu-2", "customer", "Pain is moderate and the budget owner is unknown.", "unsure"),
@@ -257,7 +257,6 @@ describe("Red Team role", () => {
       baseFields({
         missingAssessments: ["competitor", "engineer"],
         reviewComplete: false,
-        summary: undefined,
         contradictionStatus: "present",
         contradictionAgents: ["vc", "customer"],
         contradictionSources: ["vc-2", "cu-2"],
@@ -271,9 +270,9 @@ describe("Red Team role", () => {
     );
     const verdict = clinicReply().replace('"positionLabel":"challenge"', '"positionLabel":"pass","decision":{"verdict":"pass"}');
     const missingSource = clinicReply().replace("cu-1", "not-a-real-id");
-    for (const raw of [replaced, verdict, missingSource]) {
+    for (const raw of [fabricated, replaced, verdict, missingSource]) {
       const result = await generateRedTeamReview(
-        request(clinicSources),
+        raw === fabricated ? request(compatible) : request(clinicSources),
         client(raw),
         registry(),
       );
@@ -281,13 +280,10 @@ describe("Red Team role", () => {
       if (result.ok) return;
       expect(result.error.code).toBe("invalid_response");
       expect(result.error.message).not.toContain("RED TEAM SUMMARY:");
+      if (raw === fabricated) {
+        expect(result.error.message).toContain("same claim from two roles");
+      }
     }
-    // Two verified quotes that the vocabulary cannot pair must not block the whole stage.
-    const unconfirmed = await generateRedTeamReview(request(compatible), client(fabricated), registry());
-    expect(unconfirmed.ok).toBe(true);
-    if (!unconfirmed.ok) return;
-    expect(unconfirmed.presentation).toContain("rather than a direct contradiction");
-    expect(unconfirmed.presentation).toContain("They emphasize different words.");
     const honest = payload(
       "Competitor and Engineer were not supplied, so this is not a complete committee review.",
       baseFields({
@@ -301,6 +297,35 @@ describe("Red Team role", () => {
     if (!accepted.ok) return;
     expect(accepted.presentation).toContain("no contradiction");
     expect(accepted.presentation).toContain("No revision is warranted");
+  });
+
+  it("records a genuine but unrecognized contradiction as a difference instead of failing the stage", async () => {
+    const distinct = [
+      source("vc-6", "vc", "Enterprise buyers already budgeted for this category this quarter.", "MAYBE", 55),
+      source("cu-6", "customer", "Our team has no plan to purchase anything like this in the next year.", "unsure"),
+    ];
+    const raw = payload(
+      "Competitor and Engineer were not supplied, so this is not a complete committee review.",
+      baseFields({
+        missingAssessments: ["competitor", "engineer"],
+        reviewComplete: false,
+        contradictionStatus: "present",
+        contradictionAgents: ["vc", "customer"],
+        contradictionSources: ["vc-6", "cu-6"],
+        // These two claims genuinely oppose (budgeted demand vs. no purchase intent) but don't
+        // match any of the three hardcoded OPPOSITES regex pairs, so opposes() can't confirm it.
+        contradictionAnchors: [
+          "Enterprise buyers already budgeted for this category this quarter",
+          "no plan to purchase anything like this in the next year",
+        ],
+        contradictionExplanation: "One side reports budgeted demand, the other reports no purchase intent.",
+      }),
+    );
+    const result = await generateRedTeamReview(request(distinct), client(raw), registry());
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.presentation).toContain("rather than a direct contradiction");
+    expect(result.presentation).toContain("One side reports budgeted demand");
   });
 
   it("accepts a challenge anchor that paraphrases the cited claim instead of quoting it verbatim", async () => {
