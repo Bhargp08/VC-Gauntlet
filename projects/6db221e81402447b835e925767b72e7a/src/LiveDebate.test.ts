@@ -16,7 +16,10 @@ const runAt = (phase: DebateRun["phase"], messages = openingMessages): DebateRun
 const text = () => container.textContent ?? "";
 const button = (name: string) => [...container.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent === name)!;
 async function click(element: HTMLElement) { await act(async () => element.click()); }
-async function renderPages(run: DebateRun) { await act(async () => root.render(createElement(ConsolePages, { run }))); }
+async function renderPages(run: DebateRun, demo = false) { await act(async () => root.render(createElement(ConsolePages, { run, demo }))); }
+const challengeMessage = demoRun.messages.find((message) => message.stage === "challenge")!;
+const chairMessage = demoRun.messages.find((message) => message.stage === "verdict")!;
+async function advance(stages: number) { for (let index = 0; index < stages; index += 1) await click(button("Next stage →")); }
 async function enter(input: HTMLInputElement | HTMLTextAreaElement, value: string) {
   await act(async () => {
     const prototype = input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
@@ -42,20 +45,22 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe("Console pages", () => {
-  it("renders four opening-only quadrants even when the run is complete", async () => {
-    await renderPages(demoRun);
+  it("opens on the openings page with each specialist's own opening reasoning", async () => {
+    await renderPages(runAt("assessments"));
     const page = container.querySelector<HTMLElement>("#openings-page")!;
-    expect(page.hidden).toBe(false);
-    expect(container.querySelector<HTMLElement>("#changes-page")!.hidden).toBe(true);
+    expect(page).not.toBeNull();
+    expect(container.querySelector("#changes-page")).toBeNull();
+    expect(container.querySelector(".console-step")!.textContent).toContain("01");
     const quadrants = page.querySelectorAll(".opening-quadrant");
     expect(quadrants).toHaveLength(4);
     for (const [index, agent] of toCommitteeView(demoRun).specialists.entries()) {
       expect(quadrants[index].textContent).toContain(`${agent.initialScore}/${SPECIALIST_SCORE_SPECS[agent.id as SpecialistRole].max}`);
       expect(quadrants[index].textContent).toContain(agent.initialPosition);
-      expect(quadrants[index].textContent).not.toContain(agent.reason);
+      expect(quadrants[index].textContent).toContain(agent.openingReason);
     }
-    expect(page.textContent).not.toContain("initial market is narrower");
-    expect(page.textContent).not.toContain("The pain is real");
+    // The opening's own report is page one's content; the rebuttal's reason is not.
+    expect(page.textContent).toContain("The pain is real, but the buyer and the wedge are still too broad");
+    expect(page.textContent).not.toContain("The initial wedge is smaller than the headline market.");
   });
 
   it("distinguishes pending openings from missing scores", async () => {
@@ -68,39 +73,65 @@ describe("Console pages", () => {
     expect(quadrants[1].textContent).toContain("INTERESTED");
   });
 
-  it("unlocks on the first rebuttal and auto-advances once when the stage finishes", async () => {
+  it("derives the page from the run and never offers a way back", async () => {
+    const messages = [...openingMessages, challengeMessage, demoRun.messages.find((message) => message.id === "b1")!];
     await renderPages(runAt("challenge"));
-    expect(button("Score changes").disabled).toBe(true);
-    const messages = [...openingMessages, ...demoRun.messages.filter((message) => message.stage === "challenge"), demoRun.messages.find((message) => message.id === "b1")!];
+    expect(container.querySelector("#openings-page")).not.toBeNull();
     await renderPages(runAt("rebuttals", messages));
-    expect(button("Score changes").disabled).toBe(false);
-    expect(button("Openings").getAttribute("aria-pressed")).toBe("true");
-    await click(button("Score changes"));
-    await click(button("Openings"));
+    expect(container.querySelector("#changes-page")).not.toBeNull();
+    expect(container.querySelector("#openings-page")).toBeNull();
     await renderPages(runAt("founder", messages));
-    expect(button("Score changes").getAttribute("aria-pressed")).toBe("true");
-    await click(button("Openings"));
+    expect(container.querySelector("#changes-page")).not.toBeNull();
     await renderPages(runAt("verdict", messages));
-    await renderPages(runAt("complete", messages));
-    expect(button("Openings").getAttribute("aria-pressed")).toBe("true");
+    expect(container.querySelector("#changes-page")).not.toBeNull();
+    await renderPages(runAt("complete", [...messages, chairMessage]));
+    expect(container.querySelector("#chair-page")).not.toBeNull();
+    expect(container.querySelector("#changes-page")).toBeNull();
+    expect(container.querySelector(".console-step")!.textContent).toContain("03");
+    expect(container.querySelectorAll("nav button")).toHaveLength(0);
   });
 
-  it("opens the clicked specialist section with scores, reasoning, targeted challenge and response", async () => {
-    await renderPages(demoRun);
-    await click(button("Score changes"));
+  it("reads the dossier in causal order: challenge, then the answer, then the score", async () => {
+    await renderPages(demoRun, true);
+    await advance(1);
     expect(container.querySelectorAll(".specialist-node")).toHaveLength(4);
     expect(container.querySelectorAll(".specialist-change")).toHaveLength(4);
     await click(container.querySelector<HTMLButtonElement>('[aria-label="Show Customer score change"]')!);
     const section = container.querySelector<HTMLElement>("#change-customer")!;
     expect(section.hidden).toBe(false);
     expect(section.querySelector(".score-move")?.textContent).toContain("80 → 60");
-    expect(section.textContent).toContain("Urgency depends on a concrete audit deadline.");
     expect(section.textContent).toContain("Interest before an audit is not willingness to pay.");
+    expect(section.textContent).toContain("At least one clinic pays for a notice before an audit date is set.");
+    expect(section.textContent).toContain("Urgency depends on a concrete audit deadline.");
     expect(section.textContent).toContain("The proof is strongest when tied to a scheduled compliance event.");
+    const order = ["Red Team challenge", "Customer’s answer", "Resulting score"].map((label) => section.textContent!.indexOf(label));
+    expect(order.every((index) => index >= 0)).toBe(true);
+    expect(order).toEqual([...order].sort((left, right) => left - right));
     expect(container.querySelector<HTMLElement>("#change-vc")!.hidden).toBe(true);
   });
 
-  it("shows an unchallenged Engineer rebuttal and uses rationale when changeReason is missing", async () => {
+  it("labels every move with its recorded cause instead of a bare delta", async () => {
+    const copy = structuredClone(demoRun);
+    const customer = copy.messages.find((message) => message.id === "b2")!;
+    customer.envelope!.changed = false;
+    customer.envelope!.fields.adoptionScore = 80;
+    await renderPages(copy, true);
+    await advance(1);
+    const rows = [...container.querySelectorAll<HTMLElement>(".graph-row")];
+    expect(rows[0].querySelector(".cause")!.textContent).toContain("Challenged · revised ↓13");
+    expect(rows[1].querySelector(".cause")!.textContent).toContain("Challenged · held firm");
+    expect(rows[2].querySelector(".cause")!.textContent).toContain("Challenged · revised ↑10");
+    expect(rows[3].querySelector(".cause")!.textContent).toContain("No challenge filed");
+    expect(rows[3].querySelector(".cause")!.textContent).toContain("The feasibility claim rests on one named connector");
+    expect(rows[1].querySelector(".bar-tick")).not.toBeNull();
+    expect(rows[0].querySelector(".bar-tick")).toBeNull();
+    const attribution = container.querySelector(".attribution")!.textContent;
+    expect(attribution).toContain("The Red Team filed 3 of 4 challenges.");
+    expect(attribution).toContain("Customer held firm under challenge.");
+    expect(attribution).toContain("Engineer was not challenged, with a stated reason.");
+  });
+
+  it("shows a declined challenge with its recorded reason instead of a silent gap", async () => {
     const engineer = structuredClone(demoRun.messages.find((message) => message.speaker === "engineer")!);
     engineer.id = "engineer-rebuttal"; engineer.stage = "rebuttal";
     engineer.envelope!.stage = "rebuttal"; engineer.envelope!.changeReason = null;
@@ -108,12 +139,14 @@ describe("Console pages", () => {
     engineer.envelope!.summary = "An unchallenged Engineer still answers.";
     const withoutExistingRebuttal = demoRun.messages.filter((message) => !(message.speaker === "engineer" && message.stage === "rebuttal"));
     const run = runAt("founder", [...withoutExistingRebuttal, engineer]);
-    await renderPages(run); await click(button("Score changes"));
+    await renderPages(run, true); await advance(1);
     await click(container.querySelector<HTMLButtonElement>('[aria-label="Show Engineer score change"]')!);
     const section = container.querySelector<HTMLElement>("#change-engineer")!;
-    expect(section.textContent).toContain("No targeted Red Team challenge recorded.");
+    expect(section.textContent).toContain("No challenge filed");
+    expect(section.textContent).toContain("The feasibility claim rests on one named connector");
     expect(section.textContent).toContain("An unchallenged Engineer still answers.");
     expect(section.textContent).toContain("Connector scope keeps delivery feasible.");
+    expect(section.textContent).not.toContain("No targeted Red Team challenge recorded.");
   });
 
   it("reads the current contract maximum for labels and bar geometry", async () => {
@@ -125,23 +158,55 @@ describe("Console pages", () => {
       const run = structuredClone(demoRun);
       run.messages.find((message) => message.id === "a2")!.envelope!.fields.adoptionScore = 80;
       run.messages.find((message) => message.id === "b2")!.envelope!.fields.adoptionScore = 60;
-      await renderPages(run);
+      await renderPages(run, true);
       expect(container.querySelector('[aria-label="Customer opening"]')!.textContent).toContain("80/100");
       expect(toCommitteeView(run).specialists.find((agent) => agent.id === "customer")!.scale).toBe(100);
+      await advance(1);
       const bars = container.querySelectorAll<HTMLElement>(".graph-row")[1].querySelectorAll<HTMLElement>("i b");
       expect(bars[0].style.width).toBe("80%");
       expect(bars[1].style.width).toBe("60%");
     } finally { specs.customer.max = oldMax; }
   });
 
-  it("keeps the Chair under score changes and retains chat drafts across page switches", async () => {
-    await renderPages(demoRun);
-    expect(container.querySelector("#changes-page .chair-verdict")!.textContent).toContain("Chair verdict: pivot");
-    await click(button("Score changes"));
-    const question = container.querySelector<HTMLTextAreaElement>("#chair-question")!;
-    await enter(question, "What evidence would change this verdict?");
-    await click(button("Openings")); await click(button("Score changes"));
-    expect(container.querySelector<HTMLTextAreaElement>("#chair-question")!.value).toBe(question.value);
+  it("gives the Chair a page of its own: verdict, rubric geometry, reasoning and recommendations", async () => {
+    await renderPages(demoRun, true);
+    await advance(2);
+    const page = container.querySelector<HTMLElement>("#chair-page")!;
+    expect(container.querySelector("#changes-page")).toBeNull();
+    expect(page.querySelector(".verdict-mark")!.textContent).toBe("PIVOT");
+    expect(page.textContent).toContain("A real compliance obligation with an unproven buyer");
+    expect(page.querySelector(".gauge")!.textContent).toContain("76%");
+    const axes = page.querySelectorAll(".geometry-axis");
+    expect(axes).toHaveLength(4);
+    expect(axes[0].textContent).toContain("Demand");
+    expect(axes[0].textContent).toContain("7/10");
+    expect(axes[0].textContent).toContain("Audit preparation is a recurring");
+    expect(axes[3].textContent).toContain("Defensibility");
+    expect(axes[3].textContent).toContain("an EHR suite can bundle a shallow checklist");
+    expect(page.textContent).toContain("Compliance deadlines are dated and unavoidable");
+    expect(page.textContent).toContain("That clinics will pay per project");
+    expect(page.textContent).toContain("Prove renewal after the first compliance cycle");
+    expect(page.querySelectorAll(".next-steps li")).toHaveLength(2);
+    expect(page.querySelector(".pivot-card")!.textContent).toContain("Start with clinic compliance teams");
+    expect(page.querySelectorAll(".kills li")).toHaveLength(3);
+    expect(page.textContent).toContain("The audit trigger may not create recurring urgency.");
+  });
+
+  it("keeps the Chair chat mounted in a drawer and preserves the draft when it closes", async () => {
+    await renderPages(demoRun, true);
+    await advance(2);
+    const drawer = container.querySelector<HTMLElement>(".chair-drawer")!;
+    const bookmark = container.querySelector<HTMLButtonElement>(".chair-bookmark")!;
+    expect(drawer.dataset.open).toBe("false");
+    expect(bookmark.getAttribute("aria-expanded")).toBe("false");
+    expect(container.querySelector("#chair-chat-panel")!.getAttribute("aria-hidden")).toBe("true");
+    await click(bookmark);
+    expect(drawer.dataset.open).toBe("true");
+    expect(bookmark.getAttribute("aria-expanded")).toBe("true");
+    await enter(container.querySelector<HTMLTextAreaElement>("#chair-question")!, "What evidence would change this verdict?");
+    await act(async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    expect(drawer.dataset.open).toBe("false");
+    expect(container.querySelector<HTMLTextAreaElement>("#chair-question")!.value).toBe("What evidence would change this verdict?");
   });
 });
 
@@ -161,14 +226,14 @@ describe("Console API controls and URL entries", () => {
     await start();
     expect(container.querySelector(".console-controls")!.contains(button("Generate next contribution"))).toBe(true);
     await click(button("Generate next contribution"));
-    expect(button("Score changes").getAttribute("aria-pressed")).toBe("true");
+    expect(container.querySelector("#changes-page")).not.toBeNull();
     await enter(container.querySelector<HTMLTextAreaElement>("#founder-question")!, "We have signed pilots.");
     await click(button("Add to discussion"));
     expect(container.querySelector<HTMLTextAreaElement>("#founder-question")).toBeNull();
     await click(button("Retry Customer contribution"));
     expect(container.querySelector<HTMLTextAreaElement>("#founder-question")!.value).toBe("");
     await click(button("Request verdict"));
-    expect(container.querySelector("#changes-page .verdict-chat")).not.toBeNull();
+    expect(container.querySelector("#chair-page .verdict-chat")).not.toBeNull();
     expect(fetchMock.mock.calls.map(([path]) => path)).toContain("/api/debate/verdict");
     const founderCall = fetchMock.mock.calls.find(([path]) => path === "/api/debate/founder")!;
     expect(JSON.parse(String(founderCall[1]?.body))).toEqual({ runId: "live-test", founderMessage: "We have signed pilots." });
@@ -241,14 +306,16 @@ describe("Console API controls and URL entries", () => {
     expect(container.querySelector<HTMLTextAreaElement>(".idea textarea")!.value).toBe(demoRun.brief.idea);
   });
 
-  it("opens Console demo with both pages and no API calls, including disabled Chair chat", async () => {
+  it("opens Console demo on page one and walks to the Chair with no API calls", async () => {
     window.history.replaceState({}, "", "/?mode=console&demo=1");
     await act(async () => root.render(createElement(RootApp)));
     expect(text()).toContain("Demo data — sample committee debate");
-    expect(container.querySelector<HTMLElement>("#openings-page")!.hidden).toBe(false);
-    await click(button("Score changes"));
+    expect(container.querySelector("#openings-page")).not.toBeNull();
+    await click(button("Next stage →"));
     await click(container.querySelector<HTMLButtonElement>('[aria-label="Show VC score change"]')!);
     expect(container.querySelector<HTMLElement>("#change-vc")!.hidden).toBe(false);
+    await click(button("Next stage →"));
+    expect(container.querySelector("#chair-page")).not.toBeNull();
     expect(container.querySelector<HTMLFieldSetElement>(".demo-chair")!.disabled).toBe(true);
     expect(vi.mocked(fetch)).not.toHaveBeenCalled();
   });
