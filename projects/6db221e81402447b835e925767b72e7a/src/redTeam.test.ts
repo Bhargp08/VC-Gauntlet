@@ -247,13 +247,13 @@ describe("Red Team role", () => {
     expect(result.presentation).not.toContain("easy to build");
   });
 
-  it("rejects a fabricated contradiction and a replacement score", async () => {
+  it("records an unconfirmable contradiction as a difference and still rejects a replacement score", async () => {
     const compatible = [
       source("vc-2", "vc", "Pain is moderate and the budget owner is unknown.", "MAYBE", 40),
       source("cu-2", "customer", "Pain is moderate and the budget owner is unknown.", "unsure"),
     ];
     const fabricated = payload(
-      "The agents are being treated as if they disagreed.",
+      "Competitor and Engineer were not supplied, so this is not a complete committee review.",
       baseFields({
         missingAssessments: ["competitor", "engineer"],
         reviewComplete: false,
@@ -271,9 +271,9 @@ describe("Red Team role", () => {
     );
     const verdict = clinicReply().replace('"positionLabel":"challenge"', '"positionLabel":"pass","decision":{"verdict":"pass"}');
     const missingSource = clinicReply().replace("cu-1", "not-a-real-id");
-    for (const raw of [fabricated, replaced, verdict, missingSource]) {
+    for (const raw of [replaced, verdict, missingSource]) {
       const result = await generateRedTeamReview(
-        raw === fabricated ? request(compatible) : request(clinicSources),
+        request(clinicSources),
         client(raw),
         registry(),
       );
@@ -282,6 +282,12 @@ describe("Red Team role", () => {
       expect(result.error.code).toBe("invalid_response");
       expect(result.error.message).not.toContain("RED TEAM SUMMARY:");
     }
+    // Two verified quotes that the vocabulary cannot pair must not block the whole stage.
+    const unconfirmed = await generateRedTeamReview(request(compatible), client(fabricated), registry());
+    expect(unconfirmed.ok).toBe(true);
+    if (!unconfirmed.ok) return;
+    expect(unconfirmed.presentation).toContain("rather than a direct contradiction");
+    expect(unconfirmed.presentation).toContain("They emphasize different words.");
     const honest = payload(
       "Competitor and Engineer were not supplied, so this is not a complete committee review.",
       baseFields({
