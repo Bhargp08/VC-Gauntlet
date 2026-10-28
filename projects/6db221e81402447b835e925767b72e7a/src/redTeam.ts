@@ -36,7 +36,7 @@ fields.challengeStatus, challengeTarget, challengeSource, challengeClaim, challe
 - unavailable: challengeStatus "unavailable"; keep challengeTarget as the assigned role; challengeSource, challengeClaim, challengeAnchor, challengeWhy and challengeMust are "unavailable"; challengeUnavailable explains specifically why that role has no supportable challenge or its assessment is missing. Do not invent a claim to fill the slot.
 
 fields.contradictionStatus is "present" or "none".
-- present: contradictionAgents, contradictionSources, and contradictionAnchors each have two entries. The anchors must actually oppose (for example huge market versus will not pay, or easy to build versus incumbents can copy). contradictionExplanation names the disagreement.
+- present: contradictionAgents, contradictionSources, and contradictionAnchors each have two entries. The anchors must actually oppose (for example huge market versus will not pay, or easy to build versus incumbents can copy). contradictionExplanation names the disagreement. If the two claims differ in emphasis, scope, or which part of the market they describe rather than directly conflicting about the same fact, use none: a difference of opinion is not a contradiction.
 - none: those arrays are empty and contradictionExplanation explicitly says there is no contradiction.
 
 fields.unansweredQuestion is one question ending in "?".
@@ -488,10 +488,13 @@ function normalize(request: RedTeamRequest, parsed: unknown): RedTeamResult | { 
     if (pair.some((item) => !hasAnchor(blob(item.cited!), item.anchor))) {
       return invalid("A contradiction must quote the supplied claims it opposes.");
     }
-    if (!opposes(pair[0].anchor, pair[1].anchor)) {
-      return invalid("No contradiction is present in the quoted claims.");
-    }
-    contradiction = `${ROLE_LABEL[pair[0].role!]} and ${ROLE_LABEL[pair[1].role!]} disagree. ${ROLE_LABEL[pair[0].role!]} claims "${pair[0].anchor}" while ${ROLE_LABEL[pair[1].role!]} claims "${pair[1].anchor}". ${explanation}`;
+    // A claimed contradiction the vocabulary cannot confirm is recorded as a difference in
+    // position rather than failing the run: both anchors are already verified quotes from two
+    // distinct supplied agents, so nothing is invented either way, and this field only feeds
+    // the narrative. Failing here blocks the whole Red Team stage over a wording mismatch.
+    contradiction = opposes(pair[0].anchor, pair[1].anchor)
+      ? `${ROLE_LABEL[pair[0].role!]} and ${ROLE_LABEL[pair[1].role!]} disagree. ${ROLE_LABEL[pair[0].role!]} claims "${pair[0].anchor}" while ${ROLE_LABEL[pair[1].role!]} claims "${pair[1].anchor}". ${explanation}`
+      : `${ROLE_LABEL[pair[0].role!]} claims "${pair[0].anchor}" while ${ROLE_LABEL[pair[1].role!]} claims "${pair[1].anchor}". These are recorded as different positions rather than a direct contradiction. ${explanation}`;
   } else {
     return invalid("contradictionStatus must be present or none.");
   }
