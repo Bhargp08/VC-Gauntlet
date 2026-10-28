@@ -13,7 +13,8 @@ const pageNames: Record<Page, string> = { 1: "Openings", 2: "After the challenge
 function pageFor(run: DebateRun): Page {
   const decided = run.messages.some((message) => message.speaker === "chair" && message.stage === "verdict" && message.envelope?.decision);
   if (run.phase === "complete" && decided) return 3;
-  if (run.messages.some((message) => message.stage === "rebuttal")) return 2;
+  // The challenge is page two's opening event: the reader moves on as soon as it is recorded.
+  if (run.messages.some((message) => message.stage === "challenge" || message.stage === "rebuttal")) return 2;
   return 1;
 }
 
@@ -74,16 +75,23 @@ function PageHead({ page }: { page: Page }) {
 
 function Openings({ view }: { view: CommitteeView }) {
   return <section id="openings-page" aria-labelledby="openings-heading">
-    <div className="page-intro"><p className="eyebrow">Independent first takes</p><h2 id="openings-heading">Four opening positions.</h2><p>Each specialist scores the idea alone, before the Red Team sees it. The reasoning below is the opening’s own.</p></div>
+    <div className="page-intro"><p className="eyebrow">Independent first takes</p><h2 id="openings-heading">Four opening positions.</h2><p>Each specialist scores the idea alone, before the Red Team sees it. Open a take to read the reasoning behind it.</p></div>
     <div className="opening-grid">{view.specialists.map((agent) => {
       const risk = agent.why?.risk;
+      const phrase = agent.positionSentence ?? agent.initialPosition ?? "Opening not recorded yet";
+      // Enough of the scorecard to follow the reasoning, without turning the card into a dossier.
+      const points = agent.openingPoints.slice(0, 3);
+      const detail = Boolean(agent.openingReason || points.length || risk || (agent.why?.assumptions ?? []).length);
       return <article className="opening-quadrant" key={agent.id} aria-label={`${agent.label} opening`} style={{ "--agent": agent.color } as CSSProperties}>
         <header><h3><span aria-hidden="true">{agent.icon}</span> {agent.label}</h3><p className="opening-mandate">{agent.mandate}</p></header>
         <p className="opening-score">{agent.initialScore == null ? <span className="score-fallback">{agent.initialPosition == null ? "Pending" : "Score unavailable"}</span> : <>{agent.initialScore}<small>/{agent.scale}</small></>}</p>
-        <p className="opening-position">{agent.initialPosition ?? "Opening not recorded yet"}</p>
-        {agent.openingReason ? <p className="opening-reason">{agent.openingReason}</p> : null}
-        {risk ? <p className="opening-risk"><b>Biggest risk</b>{risk}</p> : null}
-        <GroundingList agent={agent} />
+        {detail ? <details className="opening-detail">
+          <summary className="opening-phrase">{phrase}</summary>
+          {agent.openingReason ? <p className="opening-reason">{agent.openingReason}</p> : null}
+          {points.length ? <ul className="opening-points">{points.map((point) => <li key={point}>{point}</li>)}</ul> : null}
+          {risk ? <p className="opening-risk"><b>Biggest risk</b>{risk}</p> : null}
+          <GroundingList agent={agent} />
+        </details> : <p className="opening-position">{phrase}</p>}
       </article>;
     })}</div>
   </section>;

@@ -458,12 +458,6 @@ function parseCompetitor(fields: RoleFields, positionLabel: string): CompetitorS
     }
     text[field] = value.trim();
   }
-  if (!text.founderQuestion.includes("?")) {
-    return invalid(
-      `founderQuestion must include "?"; received ${shown(text.founderQuestion)}.`,
-      "competitor.founder_question.missing_question_mark",
-    );
-  }
   return {
     threatScore,
     stance,

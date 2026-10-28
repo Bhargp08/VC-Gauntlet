@@ -58,9 +58,13 @@ export type AgentView = AgentMeta & {
   scale: number;
   initialPosition: string | null;
   finalPosition: string | null;
+  /** A short sentence for display. positionLabel keeps its enum, which the debate logic compares. */
+  positionSentence: string | null;
   delta: number | null;
   /** Reasoning printed with the opening assessment, kept separate from the rebuttal reason. */
   openingReason: string | null;
+  /** The opening's own remaining scorecard points, in reading order, without the report or risk. */
+  openingPoints: string[];
   /** Whether the specialist's own rebuttal says the challenge moved it. */
   changed: boolean | null;
   reason: string | null;
@@ -192,7 +196,15 @@ function stringList(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
 }
 
+/** Slots that used to be phrased as questions now hold statements, so their labels follow. */
+const LABEL_OVERRIDES: Record<string, string> = {
+  killShotQuestion: "Must prove",
+  founderQuestion: "Must prove",
+  unansweredQuestion: "Still unresolved",
+};
+
 function labelFor(key: string): string {
+  if (LABEL_OVERRIDES[key]) return LABEL_OVERRIDES[key];
   const spaced = key.replace(/([A-Z])/g, " $1").replace(/^./, (char) => char.toUpperCase());
   return spaced;
 }
@@ -282,6 +294,56 @@ function statusFor(run: DebateRun, role: RoleId, complete: boolean): AgentStatus
   return complete ? "completed" : "queued";
 }
 
+/** A prose field that only repeats the enum is not a sentence: MAYBE, PASS, NOT_A_THREAT. */
+function readsAsSentence(value: string): boolean {
+  if (value.includes("_")) return false;
+  if (value === value.toUpperCase()) return false;
+  return value.split(/\s+/).filter(Boolean).length >= 4;
+}
+
+/** The opening's own first prose sentence, used when a sentence field came back as a label. */
+function openingSentence(source: RoleEnvelope | undefined): string | null {
+  if (!source) return null;
+  for (const candidate of [textValue(source.fields.report), textValue(source.rationale), textValue(source.summary)]) {
+    if (!candidate) continue;
+    const sentence = candidate.replace(/^[-\s]+/, "").split(/(?<=[.!?])\s/)[0]?.trim();
+    if (sentence && readsAsSentence(sentence)) return sentence;
+  }
+  return null;
+}
+
+/**
+ * The opening's scorecard fields as plain sentences: no slot names, and nothing that
+ * repeats the take printed above the list.
+ */
+function openingPointList(
+  opening: RoleEnvelope | undefined,
+  reason: string | null,
+  phrase: string | null,
+): string[] {
+  const points = pointsFrom(opening, reason, riskFrom(opening))
+    .filter((point) => !point.startsWith("Summary: "))
+    .map((point) => {
+      const separator = point.indexOf(": ");
+      return separator > 0 ? point.slice(separator + 2).trim() : point;
+    })
+    .filter((point) => point.length > 0 && point !== phrase);
+  return [...new Set(points)];
+}
+
+/**
+ * Each agent already writes a human sentence; lead with that instead of the enum label.
+ * VC and Competitor keep an enum positionLabel, so their sentence lives in a field the
+ * model occasionally fills with the label itself; then fall back to the opening's prose.
+ */
+function sentenceFor(source: RoleEnvelope | undefined): string | null {
+  if (!source) return null;
+  if (source.role !== "vc" && source.role !== "competitor") return null;
+  const written = source.role === "vc" ? textValue(source.fields.oneLineVerdict) : textValue(source.fields.verdict);
+  if (written && readsAsSentence(written)) return written;
+  return openingSentence(source);
+}
+
 function specialist(run: DebateRun, id: SpecialistRole): AgentView {
   const opening = envelope(run, id, "assessment");
   const rebuttal = envelope(run, id, "rebuttal");
@@ -290,6 +352,8 @@ function specialist(run: DebateRun, id: SpecialistRole): AgentView {
   const finalScore = numberValue(rebuttal, source.field);
   const rebuttalExpected = run.phase === "rebuttals" || run.phase === "founder" || run.phase === "verdict" || run.phase === "complete";
   const complete = rebuttalExpected ? Boolean(rebuttal) : Boolean(opening);
+  const openingReason = textValue(opening?.fields.report) ?? textValue(opening?.rationale);
+  const phrase = sentenceFor(opening) ?? opening?.positionLabel ?? null;
   return {
     ...byId[id],
     initialScore,
@@ -297,8 +361,10 @@ function specialist(run: DebateRun, id: SpecialistRole): AgentView {
     scale: source.max,
     initialPosition: opening?.positionLabel ?? null,
     finalPosition: rebuttal?.positionLabel ?? null,
+    positionSentence: phrase,
     delta: initialScore == null || finalScore == null ? null : finalScore - initialScore,
-    openingReason: textValue(opening?.fields.report) ?? textValue(opening?.rationale),
+    openingReason,
+    openingPoints: openingPointList(opening, openingReason, phrase),
     changed: typeof rebuttal?.changed === "boolean" ? rebuttal.changed : null,
     reason: rebuttal?.changeReason?.trim() || rebuttal?.rationale?.trim() || null,
     status: statusFor(run, id, complete || Boolean(opening)),
@@ -493,8 +559,10 @@ export function toCommitteeView(run: DebateRun | null): CommitteeView {
       scale: 0,
       initialPosition: redComplete ? envelope(active, "red_team", "challenge")?.positionLabel ?? null : null,
       finalPosition: null,
+      positionSentence: null,
       delta: null,
       openingReason: null,
+      openingPoints: [],
       changed: null,
       reason: null,
       status: statusFor(active, "red_team", redComplete),
@@ -508,8 +576,10 @@ export function toCommitteeView(run: DebateRun | null): CommitteeView {
       scale: 0,
       initialPosition: decision ? decision.verdict.toUpperCase() : null,
       finalPosition: decision ? decision.verdict.toUpperCase() : null,
+      positionSentence: null,
       delta: null,
       openingReason: null,
+      openingPoints: [],
       changed: null,
       reason: null,
       status: statusFor(active, "chair", chairComplete),
@@ -643,10 +713,10 @@ export const demoRun: DebateRun = {
   failure: null,
   verdictRequested: true,
   messages: [
-    message("a1", "vc", "assessment", "The pain is credible, but the market needs a sharper wedge.", spec("vc", "assessment", "MAYBE", { score: 84, report: "The pain is real, but the buyer and the wedge are still too broad for a venture check.", strongestInvestmentCase: "Audit prep is budgeted and recurring.", biggestFundabilityRisk: "The category may stay a feature inside an EHR.", killShotQuestion: "Who renews after the first audit?" }, "The pain is credible, but the market needs a sharper wedge.", null), `${time}00:00.000Z`),
-    message("a2", "customer", "assessment", "Operators would pay if this removes the audit scramble.", spec("customer", "assessment", "INTERESTED", { adoptionScore: 80, report: "Operators would trial this if it removes the week before an audit.", pain: "Audit week consumes the operations lead.", willingnessToPay: "A subscription is plausible only beside a scheduled audit." }, "Operators would pay if this removes the audit scramble.", null), `${time}00:18.000Z`),
-    message("a3", "competitor", "assessment", "Incumbents can bundle this unless the workflow becomes sticky.", spec("competitor", "assessment", "WATCH", { threatScore: 60, report: "An EHR suite can ship a shallow checklist unless the evidence workflow is hard to copy.", incumbent: "The clinic's current EHR suite", crushPlan: "Bundle a checklist into the existing chart.", weakMoat: "A document export is easy to copy." }, "Incumbents can bundle this unless the workflow becomes sticky.", null), `${time}00:34.000Z`),
-    message("a4", "engineer", "assessment", "The integration path is feasible with a narrow first connector.", spec("engineer", "assessment", "FEASIBLE", { feasibilityScore: 80, report: "A narrow connector is buildable; normalizing evidence across systems is the hard part.", dependencies: "One EHR export is enough for a pilot.", buildRisk: "Evidence normalization can swallow the first release." }, "The integration path is feasible with a narrow first connector.", null), `${time}00:51.000Z`),
+    message("a1", "vc", "assessment", "The pain is credible, but the market needs a sharper wedge.", spec("vc", "assessment", "MAYBE", { score: 84, report: "The pain is real, but the buyer and the wedge are still too broad for a venture check.", strongestInvestmentCase: "Audit prep is budgeted and recurring.", biggestFundabilityRisk: "The category may stay a feature inside an EHR.", killShotQuestion: "Renewal after the first audit is still unproven.", oneLineVerdict: "Real pain, but the buyer is too broad for a venture check." }, "The pain is credible, but the market needs a sharper wedge.", null), `${time}00:00.000Z`),
+    message("a2", "customer", "assessment", "Operators would pay if this removes the audit scramble.", spec("customer", "assessment", "Operators would trial this beside a scheduled audit.", { adoptionScore: 80, report: "Operators would trial this if it removes the week before an audit.", pain: "Audit week consumes the operations lead.", willingnessToPay: "A subscription is plausible only beside a scheduled audit." }, "Operators would pay if this removes the audit scramble.", null), `${time}00:18.000Z`),
+    message("a3", "competitor", "assessment", "Incumbents can bundle this unless the workflow becomes sticky.", spec("competitor", "assessment", "WATCH", { threatScore: 60, report: "An EHR suite can ship a shallow checklist unless the evidence workflow is hard to copy.", incumbent: "The clinic's current EHR suite", crushPlan: "Bundle a checklist into the existing chart.", weakMoat: "A document export is easy to copy.", verdict: "An EHR vendor ships this checklist in a sprint." }, "Incumbents can bundle this unless the workflow becomes sticky.", null), `${time}00:34.000Z`),
+    message("a4", "engineer", "assessment", "The integration path is feasible with a narrow first connector.", spec("engineer", "assessment", "One connector is buildable; normalization is the hard part.", { feasibilityScore: 80, report: "A narrow connector is buildable; normalizing evidence across systems is the hard part.", dependencies: "One EHR export is enough for a pilot.", buildRisk: "Evidence normalization can swallow the first release." }, "The integration path is feasible with a narrow first connector.", null), `${time}00:51.000Z`),
     message("r1", "red_team", "challenge", "The openings treat an audit calendar as observed demand.", {
       schemaVersion: 1,
       role: "red_team",
@@ -696,9 +766,9 @@ export const demoRun: DebateRun = {
       competitor: null,
     }, `${time}01:05.000Z`),
     message("b1", "vc", "rebuttal", "The initial market is narrower than the headline TAM suggests.", spec("vc", "rebuttal", "MAYBE", { score: 71, report: "The rebuttal narrows the buyer to compliance leads and cuts the score.", strongestInvestmentCase: "Compliance leads already feel the pain.", biggestFundabilityRisk: "Renewal after the audit is unproven." }, "The initial market is narrower than the headline TAM suggests.", "The initial wedge is smaller than the headline market."), `${time}01:25.000Z`),
-    message("b2", "customer", "rebuttal", "The proof is strongest when tied to a scheduled compliance event.", spec("customer", "rebuttal", "MAYBE", { adoptionScore: 60, report: "Payment is plausible only when an audit date is already on the calendar." }, "The proof is strongest when tied to a scheduled compliance event.", "Urgency depends on a concrete audit deadline."), `${time}01:41.000Z`),
+    message("b2", "customer", "rebuttal", "The proof is strongest when tied to a scheduled compliance event.", spec("customer", "rebuttal", "Payment only holds when an audit date is already booked.", { adoptionScore: 60, report: "Payment is plausible only when an audit date is already on the calendar." }, "The proof is strongest when tied to a scheduled compliance event.", "Urgency depends on a concrete audit deadline."), `${time}01:41.000Z`),
     message("b3", "competitor", "rebuttal", "Workflow depth can protect the wedge, but it must arrive quickly.", spec("competitor", "rebuttal", "WATCH", { threatScore: 70, report: "The bundling threat is higher once the first workflow is only an export." }, "Workflow depth can protect the wedge, but it must arrive quickly.", "The bundling threat grew after the challenge."), `${time}01:59.000Z`),
-    message("b4", "engineer", "rebuttal", "The connector scope still holds at a narrow first integration.", spec("engineer", "rebuttal", "FEASIBLE", { feasibilityScore: 80, report: "Nothing in the challenge touched delivery scope, so the build plan is unchanged." }, "The connector scope still holds at a narrow first integration.", "No Red Team challenge targeted feasibility, so the original estimate stands."), `${time}02:05.000Z`),
+    message("b4", "engineer", "rebuttal", "The connector scope still holds at a narrow first integration.", spec("engineer", "rebuttal", "The connector scope still holds at a narrow integration.", { feasibilityScore: 80, report: "Nothing in the challenge touched delivery scope, so the build plan is unchanged." }, "The connector scope still holds at a narrow first integration.", "No Red Team challenge targeted feasibility, so the original estimate stands."), `${time}02:05.000Z`),
     message("c1", "chair", "verdict", "PIVOT: prove a paid compliance wedge before pursuing the broader operations platform.", {
       schemaVersion: 1,
       role: "chair",

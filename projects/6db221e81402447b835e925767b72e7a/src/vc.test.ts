@@ -62,7 +62,7 @@ function vcJson(
       marketSizeConcern: "Independent clinics may be too narrow for a venture outcome.",
       first100Users: "Sell to the founders' clinic network, then clinic consultants.",
       defensibilityConcern: "A scheduling incumbent can copy the intake flow.",
-      killShotQuestion: "Who renews after the pilot ends?",
+      killShotQuestion: "Renewal after the pilot ends is still unproven.",
       oneLineVerdict: "A feature until it owns the schedule.",
       ...((extra.fields as object) ?? {}),
     },
@@ -173,7 +173,7 @@ describe("VC opening", () => {
       expect(c.last).toContain("Clinic intake copilot");
       expect(message.speaker).toBe("vc");
       expect(message.envelope?.vc).toMatchObject({ score, investmentPosition: position });
-      expect(message.envelope?.vc?.killShotQuestion).toMatch(/\?$/);
+      expect(message.envelope?.vc?.killShotQuestion).toMatch(/\.$/);
       expect(message.envelope?.assumptions.map((a) => a.grounding)).toEqual([
         "assumption",
         "founder_provided",

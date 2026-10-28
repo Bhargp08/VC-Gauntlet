@@ -16,6 +16,7 @@ const runAt = (phase: DebateRun["phase"], messages = openingMessages): DebateRun
 const text = () => container.textContent ?? "";
 const button = (name: string) => [...container.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent === name)!;
 async function click(element: HTMLElement) { await act(async () => element.click()); }
+async function flush(times = 8) { for (let index = 0; index < times; index += 1) await act(async () => { await Promise.resolve(); }); }
 async function renderPages(run: DebateRun, demo = false) { await act(async () => root.render(createElement(ConsolePages, { run, demo }))); }
 const challengeMessage = demoRun.messages.find((message) => message.stage === "challenge")!;
 const chairMessage = demoRun.messages.find((message) => message.stage === "verdict")!;
@@ -55,12 +56,75 @@ describe("Console pages", () => {
     expect(quadrants).toHaveLength(4);
     for (const [index, agent] of toCommitteeView(demoRun).specialists.entries()) {
       expect(quadrants[index].textContent).toContain(`${agent.initialScore}/${SPECIALIST_SCORE_SPECS[agent.id as SpecialistRole].max}`);
-      expect(quadrants[index].textContent).toContain(agent.initialPosition);
+      expect(quadrants[index].textContent).toContain(agent.positionSentence ?? agent.initialPosition);
       expect(quadrants[index].textContent).toContain(agent.openingReason);
     }
     // The opening's own report is page one's content; the rebuttal's reason is not.
     expect(page.textContent).toContain("The pain is real, but the buyer and the wedge are still too broad");
     expect(page.textContent).not.toContain("The initial wedge is smaller than the headline market.");
+  });
+
+  it("shows one short sentence per specialist and expands the reasoning on click", async () => {
+    await renderPages(runAt("assessments"));
+    const view = toCommitteeView(demoRun);
+    for (const agent of view.specialists) {
+      const card = container.querySelector(`[aria-label="${agent.label} opening"]`)!;
+      const summary = card.querySelector("summary");
+      expect(summary?.textContent).toBe(agent.positionSentence);
+      expect(summary?.textContent).not.toBe("MAYBE");
+      expect(summary?.textContent).not.toBe("WATCH");
+    }
+    // No enum label survives as a chip: every specialist reads as a sentence.
+    expect(container.querySelector("#openings-page")!.textContent).not.toContain("COPYABLE_FEATURE");
+    const vc = container.querySelector('[aria-label="VC opening"]')!;
+    expect(vc.querySelector<HTMLDetailsElement>("details")!.open).toBe(false);
+    await click(vc.querySelector("summary") as HTMLElement);
+    expect(vc.querySelector<HTMLDetailsElement>("details")!.open).toBe(true);
+    expect(vc.textContent).toContain("The pain is real, but the buyer and the wedge are still too broad");
+  });
+
+  it("adds a few of the opening's own scorecard points as plain sentences, and no rebuttal text", async () => {
+    await renderPages(runAt("assessments"));
+    const vc = toCommitteeView(demoRun).specialists.find((agent) => agent.id === "vc")!;
+    expect(vc.openingPoints.length).toBeGreaterThanOrEqual(2);
+    const card = container.querySelector('[aria-label="VC opening"]')!;
+    await click(card.querySelector("summary") as HTMLElement);
+    const points = [...card.querySelectorAll(".opening-points li")].map((item) => item.textContent);
+    // Capped at three so the card stays readable, and taken from the opening only.
+    expect(points).toEqual(vc.openingPoints.slice(0, 3));
+    expect(points.length).toBeLessThanOrEqual(3);
+    expect(points[0]).toBe("Audit prep is budgeted and recurring.");
+    // The read-out carries the substance, not the scorecard slot names.
+    expect(points.join(" ")).not.toMatch(/strongest investment case|kill shot question|one line verdict/i);
+    // And it never repeats the sentence the chip already shows.
+    expect(points).not.toContain(vc.positionSentence);
+    expect(card.textContent).not.toContain("The initial wedge is smaller than the headline market.");
+  });
+
+  it("advances the whole debate itself: four openings in seat order, the Red Team, then the four rebuttals", async () => {
+    const fetchMock = vi.mocked(fetch);
+    let advances = 0;
+    const rebuttals = demoRun.messages.filter((message) => message.stage === "rebuttal");
+    fetchMock.mockImplementation(async (path) => {
+      if (path === "/api/provider-status") return { ok: true, json: async () => ({ configured: true }) } as Response;
+      if (path === "/api/debate/start") return { ok: true, status: 200, json: async () => ({ run: runAt("assessments", []) }) } as Response;
+      advances += 1;
+      // Mirror the server: VC, Customer, Competitor, Engineer, Red Team, four rebuttals.
+      if (advances < 4) return { ok: true, status: 200, json: async () => ({ run: runAt("assessments", openingMessages.slice(0, advances)) }) } as Response;
+      if (advances === 4) return { ok: true, status: 200, json: async () => ({ run: runAt("challenge", openingMessages) }) } as Response;
+      if (advances === 5) return { ok: true, status: 200, json: async () => ({ run: runAt("rebuttals", [...openingMessages, challengeMessage]) }) } as Response;
+      const soFar = rebuttals.slice(0, advances - 5);
+      return { ok: true, status: 200, json: async () => ({ run: runAt(advances < 9 ? "rebuttals" : "founder", [...openingMessages, challengeMessage, ...soFar]) }) } as Response;
+    });
+    await act(async () => root.render(createElement(LiveDebate)));
+    await start();
+    await flush(80);
+    expect(advances).toBe(9);
+    expect(fetchMock.mock.calls.filter(([path]) => path === "/api/debate/advance")).toHaveLength(9);
+    expect(container.querySelector(".debate-head h2")!.textContent).toBe("Founder discussion");
+    // The reader is moved along with the run, and no per-contribution button is offered.
+    expect(container.querySelector("#changes-page")).not.toBeNull();
+    expect([...container.querySelectorAll("button")].map((item) => item.textContent)).not.toContain("Generate next contribution");
   });
 
   it("distinguishes pending openings from missing scores", async () => {
@@ -70,7 +134,7 @@ describe("Console pages", () => {
     const quadrants = container.querySelectorAll(".opening-quadrant");
     expect(quadrants[0].textContent).toContain("Pending");
     expect(quadrants[1].textContent).toContain("Score unavailable");
-    expect(quadrants[1].textContent).toContain("INTERESTED");
+    expect(quadrants[1].textContent).toContain("Operators would trial this beside a scheduled audit.");
   });
 
   it("derives the page from the run and never offers a way back", async () => {
@@ -224,8 +288,7 @@ describe("Console API controls and URL entries", () => {
     });
     await act(async () => root.render(createElement(LiveDebate)));
     await start();
-    expect(container.querySelector(".console-controls")!.contains(button("Generate next contribution"))).toBe(true);
-    await click(button("Generate next contribution"));
+    await flush(12);
     expect(container.querySelector("#changes-page")).not.toBeNull();
     await enter(container.querySelector<HTMLTextAreaElement>("#founder-question")!, "We have signed pilots.");
     await click(button("Add to discussion"));
