@@ -45,6 +45,8 @@ export function LiveDebate({ demo = false }: { demo?: boolean }) {
   const [busy, setBusy] = useState(false);
   const active = useRef<AbortController | null>(null);
   const form = useRef<HTMLFormElement>(null);
+  const runRef = useRef<DebateRun | null>(run);
+  runRef.current = run;
 
   useEffect(() => {
     if (demo) return;
@@ -67,7 +69,7 @@ export function LiveDebate({ demo = false }: { demo?: boolean }) {
       const result = await response.json() as { run?: unknown; error?: unknown; fields?: BriefFieldError[] };
       if (active.current !== controller || controller.signal.aborted) return false;
       if (!result || typeof result !== "object" || (result.run && !validRun(result.run, payload.runId))) throw new Error();
-      if (validRun(result.run, payload.runId)) setRun(result.run);
+      if (validRun(result.run, payload.runId)) { runRef.current = result.run; setRun(result.run); }
       if (!response.ok) {
         if (Array.isArray(result.fields)) setErrors(result.fields.filter((error) => fields.some((field) => field.key === error.field) && typeof error.message === "string"));
         setNotice(typeof result.error === "string" ? result.error : "This step failed. Your draft is saved; try again.");
@@ -81,6 +83,22 @@ export function LiveDebate({ demo = false }: { demo?: boolean }) {
       return false;
     } finally {
       if (active.current === controller) { active.current = null; setBusy(false); }
+    }
+  }
+
+  const openingCount = ROLE_SLOTS.filter((role) => role.id !== "red_team" && role.id !== "chair").length;
+
+  /**
+   * Contributions arrive one speaker at a time, in seat order: the four openings, then the
+   * Red Team, then the four rebuttals. The founder pause and the Chair verdict stay explicit.
+   */
+  const automated: Array<DebateRun["phase"]> = ["assessments", "challenge", "rebuttals"];
+  async function autoDrive(runId: string) {
+    for (let step = 0; step < openingCount * 3; step += 1) {
+      const current = runRef.current;
+      if (!current || current.id !== runId || current.failure) return;
+      if (!automated.includes(current.phase)) return;
+      if (!(await call("/api/debate/advance", { runId }))) return;
     }
   }
 
@@ -98,7 +116,12 @@ export function LiveDebate({ demo = false }: { demo?: boolean }) {
     {!run ? <form ref={form} className="brief" noValidate onSubmit={(event) => {
       event.preventDefault(); const validated = validateBrief(draft);
       if (!validated.ok) { setErrors(validated.errors); form.current?.querySelector<HTMLElement>(`[name="${validated.errors[0].field}"]`)?.focus(); return; }
-      setErrors([]); void call("/api/debate/start", { brief: validated.value });
+      setErrors([]);
+      void (async () => {
+        if (!(await call("/api/debate/start", { brief: validated.value }))) return;
+        const started = runRef.current;
+        if (started) await autoDrive(started.id);
+      })();
     }}><h2>Start a live debate</h2><p>Give each required detail at least eight characters so the committee has enough context.</p>
       {fields.map((field) => {
         const error = errors.find((item) => item.field === field.key);
@@ -113,9 +136,9 @@ export function LiveDebate({ demo = false }: { demo?: boolean }) {
       <ConsolePages key={run.id} run={run} demo={demo} />
       <section className="console-controls" aria-label="Debate controls">
       {!demo && view.founderExchanges.length > 0 ? <div className="founder-history"><h2>Founder discussion</h2>{view.founderExchanges.map((exchange, index) => <article key={index}><p><strong>Founder</strong> — {exchange.question}</p><p>{exchange.response ?? "Response not recorded yet."}</p></article>)}</div> : null}
-      {run.failure ? <button disabled={busy} onClick={async () => { if (await call("/api/debate/advance", { runId: run.id }) && run.phase === "founder") setQuestion(""); }}>{busy ? "Retrying…" : `Retry ${labelFor(run.failure.role ?? "customer")} contribution`}</button> : null}
+      {run.failure ? <button disabled={busy} onClick={async () => { if (!(await call("/api/debate/advance", { runId: run.id }))) return; if (run.phase === "founder") setQuestion(""); void autoDrive(run.id); }}>{busy ? "Retrying…" : `Retry ${labelFor(run.failure.role ?? "customer")} contribution`}</button> : null}
       {!demo && run.phase === "founder" && !run.failure ? <div className="founder"><h2>Founder discussion</h2><label htmlFor="founder-question">Question or evidence</label><textarea id="founder-question" disabled={busy} value={question} onChange={(event) => setQuestion(event.target.value)} /><div className="actions"><button disabled={busy || !question.trim()} onClick={async () => { if (await call("/api/debate/founder", { runId: run.id, founderMessage: question })) setQuestion(""); }}>Add to discussion</button><button className="secondary" disabled={busy} onClick={() => void call("/api/debate/verdict", { runId: run.id })}>Request verdict</button></div></div> : null}
-      {!demo && run.phase !== "founder" && run.phase !== "complete" && !run.failure ? <button disabled={busy} onClick={() => void call("/api/debate/advance", { runId: run.id })}>{busy ? "Generating…" : run.phase === "verdict" ? "Generate Chair verdict" : "Generate next contribution"}</button> : null}
+      {!demo && run.phase === "assessments" && !run.failure ? <p className="opening-progress" role="status">{busy ? `The specialists are scoring the idea one at a time — ${view.specialists.filter((agent) => agent.initialScore != null || agent.initialPosition != null).length} of ${openingCount} in.` : ""}</p> : null}
       {!demo ? <button className="secondary" onClick={reset}>New idea</button> : null}
       </section>
     </section>}

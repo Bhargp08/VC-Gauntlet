@@ -23,7 +23,7 @@ import { hasAnchor, isNearIdentical } from "./textMatch";
 
 export const RED_TEAM_INSTRUCTIONS = `You are the Red Team in VC Gauntlet. You do not pitch the startup and you do not issue a verdict. You review the other agents' reasoning: unsupported assumptions, contradictions, weak evidence, over-optimism, and unsupported pessimism.
 
-Use only the founder brief, the SOURCE CONTRIBUTIONS block, and any founder defense in this request. Do not fetch conversations. Do not carry claims from a previous idea. Do not invent missing agents, scores, quotes, contradictions, or evidence.
+Use only the founder brief, the SOURCE CONTRIBUTIONS block, and any founder defense in this request. Do not fetch conversations. Do not carry claims from a previous idea. Do not invent missing agents, scores, quotes, contradictions, or evidence. Write every field as a statement or an action: never phrase your reasoning as a question and never end a field with a question mark.
 
 A simulated or hypothetical customer is not observed willingness to pay. Ability to copy or ship a feature is not proof of displacement. Two agents repeating one sentence are not independent confirmation. An unsourced market size or payment claim is not supported evidence. If founder defense supplies a fact, do not say that fact is absent.
 
@@ -39,7 +39,7 @@ fields.contradictionStatus is "present" or "none".
 - present: contradictionAgents, contradictionSources, and contradictionAnchors each have two entries. The anchors must actually oppose (for example huge market versus will not pay, or easy to build versus incumbents can copy). contradictionExplanation names the disagreement. If the two claims differ in emphasis, scope, or which part of the market they describe rather than directly conflicting about the same fact, use none: a difference of opinion is not a contradiction.
 - none: those arrays are empty and contradictionExplanation explicitly says there is no contradiction.
 
-fields.unansweredQuestion is one question ending in "?".
+fields.unansweredQuestion states, in one declarative sentence, the most important unresolved issue. Never phrase it as a question.
 fields.revisionWarranted is boolean. If true, revisionTarget is a supplied role and revisionPosition is a score or position that appears in that assessment. revisionReason says why it should be provisional or revised. Do not propose a replacement number. If false, revisionTarget and revisionPosition are "unavailable" and revisionReason says why no revision is warranted.
 fields.missingAssessments lists absent role ids in order vc, customer, competitor, engineer. fields.reviewComplete is true only when none are missing. An unavailable challenge is not a missing assessment: a complete review can have unavailable slots.
 assumptions use founder_provided, supported_evidence, assumption, or unknown. supported_evidence needs evidenceNote and only for facts the founder or a cited observation actually supplied. Label simulated preferences, copyability, correlated wording, and unsourced market or payment claims as assumption or unknown. risks is a non-empty array.`;
@@ -58,7 +58,7 @@ const HEADERS = [
   "CHALLENGE 3:",
   "CHALLENGE 4:",
   "BIGGEST CONTRADICTION:",
-  "MOST IMPORTANT UNANSWERED QUESTION:",
+  "MOST IMPORTANT UNRESOLVED ISSUE:",
   "WHO SHOULD REVISE:",
 ] as const;
 
@@ -143,11 +143,6 @@ function oneSentence(text: string): boolean {
   if (!trimmed || /[\r\n]/.test(trimmed)) return false;
   const marks = trimmed.match(/[.!?]/g) ?? [];
   return marks.length === 1 && /[.!?]$/.test(trimmed);
-}
-
-function oneQuestion(text: string): boolean {
-  const trimmed = text.trim();
-  return !/[\r\n]/.test(trimmed) && trimmed.endsWith("?") && (trimmed.match(/\?/g) ?? []).length === 1;
 }
 
 function roleFrom(value: string): SpecialistRole | null {
@@ -331,7 +326,7 @@ export function renderRedTeamCard(review: Normalized): string {
     lines.push("");
   });
   lines.push("BIGGEST CONTRADICTION:", review.contradiction, "");
-  lines.push("MOST IMPORTANT UNANSWERED QUESTION:", review.question, "");
+  lines.push("MOST IMPORTANT UNRESOLVED ISSUE:", review.question, "");
   lines.push("WHO SHOULD REVISE:", review.revision);
   return lines.join("\n");
 }
@@ -502,8 +497,10 @@ function normalize(request: RedTeamRequest, parsed: unknown): RedTeamResult | { 
     return invalid("contradictionStatus must be present or none.");
   }
 
+  // A statement or a question is accepted here: the prompt asks for statements, but a
+  // prose field must never be able to reject an otherwise valid review.
   const question = typeof fields.unansweredQuestion === "string" ? fields.unansweredQuestion.trim() : "";
-  if (!oneQuestion(question)) return invalid("The unanswered question must be one question.");
+  if (!question || /[\r\n]/.test(question)) return invalid("The unresolved issue must be one non-empty line.");
 
   if (typeof fields.revisionWarranted !== "boolean") {
     return invalid("revisionWarranted must be boolean.");

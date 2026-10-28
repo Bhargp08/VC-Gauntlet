@@ -67,7 +67,7 @@ function cardJson(
       copyabilityRisk: "A larger vendor can recreate the core feature in a sprint.",
       distributionDisadvantage: "The incumbent already owns the clinic relationship.",
       dangerousMove: "Exclusive outcome data from clinics the incumbent cannot see.",
-      founderQuestion: "What do you still own if the incumbent bundles this?",
+      founderQuestion: "The founder owns no workflow the incumbent cannot bundle.",
       verdict: "Without a captive clinic network, this is a feature, not a company.",
       ...((extra.fields as object) ?? {}),
     },
@@ -153,7 +153,7 @@ describe("Competitor role registration", () => {
     );
     expect(checklist).toContain("whole number from 0 through 10");
     expect(checklist).toContain("character-for-character");
-    expect(checklist).toContain("End founderQuestion with ?");
+    expect(checklist).toContain("Write founderQuestion as a declarative statement");
     expect(checklist).toContain("exact name");
     expect(checklist).toContain("word feature");
     expect(checklist).toContain("Chair decision");
@@ -195,7 +195,7 @@ describe("Competitor opening", () => {
       expect(message.body).toContain(`COMPETITOR THREAT SCORE: ${score}/100`);
       expect(message.body).toContain("HOW I WOULD CRUSH IT:");
       expect(message.envelope?.competitor).toMatchObject({ threatScore: score, stance });
-      expect(message.envelope?.competitor?.founderQuestion).toMatch(/\?$/);
+      expect(message.envelope?.competitor?.founderQuestion).toMatch(/\.$/);
       const supplied = [
         run.brief.idea,
         run.brief.problem,
@@ -510,13 +510,6 @@ describe("Competitor hard-validation reasons", () => {
       }),
       includes: [field, "missing or blank", '"   "'],
     })),
-    {
-      reason: "competitor.founder_question.missing_question_mark",
-      raw: withCard("COPYABLE_FEATURE", 3, (payload) => {
-        payload.fields.founderQuestion = "What do you still own";
-      }),
-      includes: ["founderQuestion", "?", "What do you still own"],
-    },
   ];
 
   it.each(cases)("$reason names the field and offending value", (item) => {
@@ -527,6 +520,18 @@ describe("Competitor hard-validation reasons", () => {
     expect(parsed.error.reason).toBe(item.reason);
     expect(parsed.error.message.startsWith(`${item.reason}:`)).toBe(true);
     for (const part of item.includes) expect(parsed.error.message).toContain(part);
+  });
+
+  it("accepts a declarative founderQuestion, since agents no longer ask questions", () => {
+    const raw = withCard("COPYABLE_FEATURE", 3, (payload) => {
+      payload.fields.founderQuestion = "The founder owns no workflow the incumbent cannot bundle.";
+    });
+    const parsed = parseContribution("competitor", "assessment", raw);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.value.competitor?.founderQuestion).toBe(
+      "The founder owns no workflow the incumbent cannot bundle.",
+    );
   });
 
   it("stores the exact threatScore reason on the run failure and API error", async () => {

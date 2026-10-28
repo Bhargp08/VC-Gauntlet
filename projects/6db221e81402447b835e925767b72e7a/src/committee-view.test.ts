@@ -89,13 +89,37 @@ describe("committee view adapter", () => {
     expect(view.network.edges[0].path).toContain(`${engineer.x} 118`);
   });
 
+  it("never shows a VC or Competitor enum label where a written take belongs", () => {
+    const view = toCommitteeView({
+      ...demoRun,
+      messages: demoRun.messages.map((message) => {
+        if (message.speaker === "vc" && message.stage === "assessment") {
+          return { ...message, envelope: { ...message.envelope!, fields: { ...message.envelope!.fields, oneLineVerdict: "MAYBE" } } };
+        }
+        if (message.speaker === "competitor" && message.stage === "assessment") {
+          return { ...message, envelope: { ...message.envelope!, fields: { ...message.envelope!.fields, verdict: "NOT_A_THREAT" } } };
+        }
+        return message;
+      }),
+    });
+    const vc = view.specialists.find((agent) => agent.id === "vc")!;
+    const competitor = view.specialists.find((agent) => agent.id === "competitor")!;
+    expect(vc.positionSentence).toBe("The pain is real, but the buyer and the wedge are still too broad for a venture check.");
+    expect(competitor.positionSentence).toBe("An EHR suite can ship a shallow checklist unless the evidence workflow is hard to copy.");
+    // VC and Competitor keep an enum in positionLabel; neither may render as the take.
+    for (const agent of [vc, competitor]) {
+      expect(agent.positionSentence).not.toBe(agent.initialPosition);
+      expect(agent.positionSentence).not.toMatch(/^[A-Z_]+$/);
+    }
+  });
+
   it("degrades optional specialist scores to positions", () => {
     const view = toCommitteeView(demoRunWithoutOptionalScores);
     const customer = view.specialists.find((agent) => agent.id === "customer");
     const engineer = view.specialists.find((agent) => agent.id === "engineer");
     expect(customer?.initialScore).toBeNull();
     expect(engineer?.finalScore).toBeNull();
-    expect(customer?.initialPosition).toBe("INTERESTED");
+    expect(customer?.initialPosition).toBe("Operators would trial this beside a scheduled audit.");
     expect(customer?.movement).toBe("changed");
     expect(view.network.edges.find((edge) => edge.target === "customer")?.label).toBe("changed");
   });

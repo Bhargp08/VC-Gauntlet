@@ -23,7 +23,23 @@
 .console-pages .opening-score small { font-size: .28em; color: #6f7c93; letter-spacing: 0; }
 .console-pages .opening-quadrant .score-fallback { font: 600 18px/1.3 monospace; color: #93a0b5; letter-spacing: 0; }
 .console-pages .opening-position { align-self: flex-start; margin: 0; padding: 4px 10px; border-radius: 999px; font: 700 11px/1.4 monospace; letter-spacing: .12em; color: var(--agent); background: color-mix(in srgb, var(--agent) 14%, transparent); border: 1px solid color-mix(in srgb, var(--agent) 34%, transparent); }
+.console-pages .opening-detail { margin: 0; align-self: stretch; }
+/* The phrase and its panel carry the agent's own colour, like the position pill did. */
+.console-pages .opening-phrase { list-style: none; cursor: pointer; display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 9px 12px; border: 1px solid color-mix(in srgb, var(--agent) 42%, transparent); border-left: 3px solid var(--agent); border-radius: 6px; background: color-mix(in srgb, var(--agent) 13%, #0d1420); font: 500 14px/1.45 system-ui, sans-serif; letter-spacing: 0; color: var(--agent); transition: background-color .15s ease; }
+.console-pages .opening-phrase:hover { background: color-mix(in srgb, var(--agent) 21%, #0d1420); }
+.console-pages .opening-phrase:focus-visible { outline: 2px solid color-mix(in srgb, var(--agent) 62%, transparent); outline-offset: 2px; }
+.console-pages .opening-phrase::-webkit-details-marker { display: none; }
+.console-pages .opening-phrase::after { content: "+"; flex: none; font: 700 15px/1 monospace; color: var(--agent); }
+.console-pages .opening-detail[open] { padding-bottom: 12px; border: 1px solid color-mix(in srgb, var(--agent) 34%, transparent); border-left: 3px solid var(--agent); border-radius: 6px; background: color-mix(in srgb, var(--agent) 8%, #0e1523); }
+.console-pages .opening-detail[open] > .opening-phrase { border: 0; border-bottom: 1px solid color-mix(in srgb, var(--agent) 32%, transparent); border-radius: 6px 6px 0 0; background: color-mix(in srgb, var(--agent) 16%, #0d1420); }
+.console-pages .opening-detail[open] > .opening-phrase::after { content: "−"; }
+.console-pages .opening-detail > p, .console-pages .opening-detail > ul { margin: 10px 0 0; }
+.console-pages .opening-detail[open] > p, .console-pages .opening-detail[open] > ul { margin-left: 12px; margin-right: 12px; }
+.console-pages .opening-detail > .grounding-chips { margin-top: 10px; }
 .console-pages .opening-reason { margin: 0; font: 400 15px/1.55 Georgia, serif; color: #d3dbea; }
+.console-pages .opening-points { margin: 10px 0 0; padding: 0 0 0 14px; display: grid; gap: 7px; font: 400 13.5px/1.55 system-ui, sans-serif; color: #c4cfe0; }
+.console-pages .opening-points li { position: relative; list-style: none; }
+.console-pages .opening-points li::before { content: ""; position: absolute; left: -12px; top: 8px; width: 5px; height: 5px; border-radius: 50%; background: color-mix(in srgb, var(--agent) 60%, transparent); }
 .console-pages .opening-risk { margin: 0; padding: 10px 12px; border-left: 2px solid #8f4350; background: #1a1622; font-size: 13px; line-height: 1.5; color: #c6cede; }
 .console-pages .opening-risk b { display: block; font: 700 10px/1.6 monospace; letter-spacing: .14em; text-transform: uppercase; color: #ed8878; }
 .console-pages .grounding-chips { list-style: none; margin: auto 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
