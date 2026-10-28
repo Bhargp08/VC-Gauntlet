@@ -309,6 +309,22 @@ describe("Competitor rebuttal", () => {
     expect(messages[1].envelope?.competitor).toMatchObject({ threatScore: 8, stance: "REAL_WEDGE" });
   });
 
+  it("accepts a challengeReference that paraphrases the Red Team challenge instead of quoting it verbatim", async () => {
+    let run = newRun();
+    run = await advance(runCompetitorTurn(run, client(cardJson("COPYABLE_FEATURE", 3)), registry()));
+    run = toRebuttals(run);
+    // The challenge asks "...clinics leave software they already pay for?"; this swaps one word
+    // ("already" -> "currently") instead of quoting it verbatim.
+    const rebuttal = cardJson("REAL_WEDGE", 8, {
+      changed: true,
+      changeReason: "The challenge showed the incumbent does not own this channel.",
+      fields: { challengeReference: "clinics leave software they currently pay for" },
+    });
+    run = await advance(runCompetitorTurn(run, client(rebuttal), registry()));
+    const messages = run.messages.filter((message) => message.speaker === "competitor");
+    expect(messages.map((message) => message.stage)).toEqual(["assessment", "rebuttal"]);
+  });
+
   it("rejects a rebuttal that skips the challenge or misreports the change", async () => {
     let run = newRun();
     run = await advance(runCompetitorTurn(run, client(cardJson("COPYABLE_FEATURE", 3)), registry()));

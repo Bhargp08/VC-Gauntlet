@@ -224,6 +224,22 @@ describe("VC rebuttal", () => {
     expect(vcMessages[1].envelope?.vc).toMatchObject({ score: 30, investmentPosition: "PASS" });
   });
 
+  it("accepts a challengeReference that paraphrases the Red Team challenge instead of quoting it verbatim", async () => {
+    let run = newRun();
+    run = await advance(runVcTurn(run, client(vcJson("MAYBE", 50)), registry()));
+    run = toRebuttals(run);
+    // The challenge says "Pilot clinics rarely convert to paid contracts."; this swaps one word
+    // ("rarely" -> "seldom") instead of quoting it verbatim.
+    const rebuttal = vcJson("PASS", 30, {
+      changed: true,
+      changeReason: "Pilot-to-paid conversion is unproven, so I lower my score.",
+      fields: { challengeReference: "pilot clinics seldom convert to paid contracts" },
+    });
+    run = await advance(runVcTurn(run, client(rebuttal), registry()));
+    const vcMessages = run.messages.filter((m) => m.speaker === "vc");
+    expect(vcMessages.map((m) => m.stage)).toEqual(["assessment", "rebuttal"]);
+  });
+
   it("rejects a rebuttal that skips the challenge or misreports the change", async () => {
     let run = newRun();
     run = await advance(runVcTurn(run, client(vcJson("MAYBE", 50)), registry()));
