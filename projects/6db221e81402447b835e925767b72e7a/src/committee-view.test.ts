@@ -169,6 +169,52 @@ describe("committee view adapter", () => {
     expect(view.network.edges.map((edge) => edge.label)).toEqual(["-8", "pending"]);
   });
 
+  it("keeps declined slots and the named revision instead of dropping them", () => {
+    const view = toCommitteeView(demoRun);
+    expect(view.challenges).toHaveLength(3);
+    expect(view.challengeSlots.map((slot) => slot.status)).toEqual(["substantive", "substantive", "substantive", "unavailable"]);
+    expect(view.challengeSlots[3].target?.id).toBe("engineer");
+    expect(view.challengeSlots[3].claim).toBeNull();
+    expect(view.challengeSlots[3].reason).toContain("one named connector");
+    expect(view.rebuttals.find((reply) => reply.agent.id === "engineer")?.targeted).toBe(false);
+    expect(view.revision).toMatchObject({ warranted: true, position: "80", positionScore: 80 });
+    expect(view.revision?.target?.id).toBe("customer");
+  });
+
+  it("separates opening reasoning from the rebuttal reason", () => {
+    const vc = toCommitteeView(demoRun).specialists.find((agent) => agent.id === "vc")!;
+    expect(vc.openingReason).toBe("The pain is real, but the buyer and the wedge are still too broad for a venture check.");
+    expect(vc.reason).toBe("The initial wedge is smaller than the headline market.");
+  });
+
+  it("exposes the Chair's narrative fields and rubric reasons as recorded", () => {
+    const view = toCommitteeView(demoRun);
+    expect(view.verdictDetail).toMatchObject({
+      display: "PIVOT",
+      verdict: "pivot",
+      confidence: 76,
+      pivotDirection: "Start with clinic compliance teams, not general practice operations.",
+      doNotBuild: false,
+    });
+    expect(view.verdictDetail?.brutalSummary).toContain("unproven buyer");
+    expect(view.verdictDetail?.nextSteps).toHaveLength(2);
+    expect(view.verdictDetail?.killRisks).toHaveLength(3);
+    expect(view.radar?.map((axis) => [axis.label, axis.value, axis.max, Boolean(axis.reason)])).toEqual([
+      ["Demand", 7, 10, true],
+      ["Buildability", 7, 10, true],
+      ["Fundability", 5, 10, true],
+      ["Defensibility", 4, 10, true],
+    ]);
+    expect(view.radar?.[0].reason).toContain("recurring, budgeted obligation");
+  });
+
+  it("does not invent a verdict detail before the Chair records one", () => {
+    const view = toCommitteeView(run({ phase: "assessments", messages: [] }));
+    expect(view.verdictDetail).toBeNull();
+    expect(view.revision).toBeNull();
+    expect(view.challengeSlots).toHaveLength(0);
+  });
+
   it("falls back from a missing report and does not repeat that text as a point", () => {
     const view = toCommitteeView(run({
       phase: "challenge",

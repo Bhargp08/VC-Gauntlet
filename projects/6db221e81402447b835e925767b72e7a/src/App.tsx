@@ -7,11 +7,11 @@ import {
   toCommitteeView,
   type AgentView,
   type CommitteeView,
-  type WhyView,
   type RebuttalView,
 } from "./committee-view";
 import type { DebateRun } from "./debate";
 import { requiredStagesComplete } from "./debate";
+import { ConfidenceGauge, Radar, Why } from "./chairChrome";
 import { ScoreBars, ScoreMove } from "./ScoreChanges";
 
 type Mode = "live" | "demo";
@@ -36,11 +36,6 @@ function Stepper({ stages }: { stages: CommitteeView["stages"] }) {
   return <nav className="stepper" aria-label="Committee progress">{stages.map((stage) => <div className={`step ${stage.state}`} key={stage.label}><i aria-hidden="true" /><span>{stage.label}</span></div>)}</nav>;
 }
 
-function Why({ why }: { why: WhyView | null }) {
-  if (!why || (!why.report && why.points.length === 0 && !why.risk && why.assumptions.length === 0 && why.changes.length === 0)) return null;
-  return <details className="why"><summary>Why</summary>{why.report && <p className="why-report">{why.report}</p>}{why.points.length > 0 && <ol>{why.points.map((point) => <li key={point}>{point}</li>)}</ol>}{why.risk && <p><b>Biggest risk.</b> {why.risk}</p>}{why.assumptions.length > 0 && <ul>{why.assumptions.map((claim) => <li key={`${claim.grounding}-${claim.statement}`}><span>{claim.grounding.replaceAll("_", " ")}</span>{claim.statement}{claim.evidenceNote ? ` — ${claim.evidenceNote}` : ""}</li>)}</ul>}{why.changes.length > 0 && <div>{why.changes.map((change) => <p key={change}>{change}</p>)}</div>}</details>;
-}
-
 export function SpecialistResponses({ responses }: { responses: RebuttalView[] }) {
   return <section className="specialist-rebuttals" aria-label="Specialist rebuttals">
         <h2>Every specialist’s response</h2>
@@ -57,19 +52,6 @@ export function SpecialistResponses({ responses }: { responses: RebuttalView[] }
 function AgentCard({ agent }: { agent: AgentView }) {
   const score = agent.finalScore ?? agent.initialScore;
   return <article className="agent-card" style={{ "--agent": agent.color } as CSSProperties}><div className="card-top"><AgentMark agent={agent} /><span className={`live ${agent.status}`}>{agent.status}</span></div>{score != null && agent.scale > 0 ? <div className="dial"><svg viewBox="0 0 36 36" aria-label={`${agent.label} score ${score} out of ${agent.scale}`}><circle cx="18" cy="18" r="15" /><circle className="dial-value" cx="18" cy="18" r="15" pathLength="100" strokeDasharray={`${(score / agent.scale) * 100} 100`} /></svg><b>{score}<small>/{agent.scale}</small></b></div> : <div className="dial fallback-dial">—</div>}{agent.finalPosition || agent.initialPosition ? <span className="position" style={{ background: `${agent.color}22`, color: agent.color }}>{agent.finalPosition ?? agent.initialPosition}</span> : null}<p>{agent.mandate}</p><Why why={agent.why} /></article>;
-}
-
-function Radar({ values }: { values: NonNullable<CommitteeView["radar"]> }) {
-  const points = values.map((value, index) => {
-    const angle = (Math.PI * 2 * index) / values.length - Math.PI / 2;
-    const radius = 44 * (value.value / value.max);
-    return `${60 + Math.cos(angle) * radius},${60 + Math.sin(angle) * radius}`;
-  }).join(" ");
-  return <div className="radar"><svg viewBox="0 0 120 120" role="img" aria-label="Chair score radar"><polygon className="radar-grid" points="60,10 110,60 60,110 10,60" /><polygon className="radar-shape" points={points} />{values.map((item, index) => { const angle = (Math.PI * 2 * index) / values.length - Math.PI / 2; return <text key={item.label} x={60 + Math.cos(angle) * 54} y={60 + Math.sin(angle) * 54} textAnchor="middle">{item.label}</text>; })}</svg><div className="radar-key">{values.map((item) => <span key={item.label}>{item.label} <b>{item.value}/{item.max}</b></span>)}</div></div>;
-}
-
-function ConfidenceGauge({ value }: { value: number }) {
-  return <div className="gauge"><svg viewBox="0 0 120 68" role="img" aria-label={`Confidence ${value} percent`}><path d="M 17 59 A 43 43 0 0 1 103 59" className="gauge-track" /><path d="M 17 59 A 43 43 0 0 1 103 59" className="gauge-value" pathLength="100" strokeDasharray={`${value} 100`} /></svg><b>{value}%</b><span>Chair confidence</span></div>;
 }
 
 const advanceFlights = new Map<string, Promise<{ status: number; body: ApiBody }>>();

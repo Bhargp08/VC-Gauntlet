@@ -108,7 +108,7 @@ export function LiveDebate({ demo = false }: { demo?: boolean }) {
       })}
       <button disabled={busy}>{busy ? "Starting…" : "Start live debate"}</button>
     </form> : <section className="debate" aria-busy={busy}>
-      <div className="debate-head"><div><p className="eyebrow">Current stage</p><h2>{phases[run.phase]}</h2></div></div>
+      <div className="debate-head"><div><p className="eyebrow">Current stage</p><h2>{demo ? "Sample walkthrough" : phases[run.phase]}</h2></div></div>
       {run.failure ? <p className="failure" role="alert">{run.failure.message} Retry the failed contribution to continue.</p> : null}
       <ConsolePages key={run.id} run={run} demo={demo} />
       <section className="console-controls" aria-label="Debate controls">

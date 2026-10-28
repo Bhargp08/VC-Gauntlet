@@ -59,6 +59,10 @@ export type AgentView = AgentMeta & {
   initialPosition: string | null;
   finalPosition: string | null;
   delta: number | null;
+  /** Reasoning printed with the opening assessment, kept separate from the rebuttal reason. */
+  openingReason: string | null;
+  /** Whether the specialist's own rebuttal says the challenge moved it. */
+  changed: boolean | null;
   reason: string | null;
   status: AgentStatus;
   why: WhyView | null;
@@ -74,6 +78,54 @@ export type ChallengeView = {
   challengeWhy: string | null;
   response: string | null;
   responsePending: boolean;
+};
+
+export type ChallengeSlotStatus = "substantive" | "unavailable" | "legacy";
+/** Every Red Team slot, including declined ones, so a recorded reason is never dropped. */
+export type ChallengeSlotView = {
+  slot: number;
+  target: AgentView | null;
+  status: ChallengeSlotStatus;
+  claim: string | null;
+  challengeWhy: string | null;
+  /** What would have to be true for the challenged claim to hold. */
+  must: string | null;
+  /** The Red Team's own reason when it filed no challenge for this slot. */
+  reason: string | null;
+  response: string | null;
+  responsePending: boolean;
+};
+
+/** What the Red Team asked a specialist to reconsider. Never a replacement score. */
+export type RevisionView = {
+  warranted: boolean;
+  target: AgentView | null;
+  position: string | null;
+  positionScore: number | null;
+  reason: string | null;
+};
+
+export type VerdictDetail = {
+  display: string | null;
+  verdict: "invest" | "pivot" | "pass" | null;
+  confidence: number | null;
+  brutalSummary: string | null;
+  strongestEvidence: string | null;
+  strongestArgument: string | null;
+  outweighedArgument: string | null;
+  weakestAssumption: string | null;
+  biggestUnresolvedRisk: string | null;
+  whatChanged: string | null;
+  changeSource: string | null;
+  evidenceWeighting: string | null;
+  finalNote: string | null;
+  fatalObjection: string | null;
+  pivotDimension: string | null;
+  pivotDirection: string | null;
+  doNotBuild: boolean;
+  debateChanged: boolean | null;
+  nextSteps: string[];
+  killRisks: string[];
 };
 export type RebuttalView = {
   agent: AgentView;
@@ -93,12 +145,15 @@ export type CommitteeView = {
   agents: AgentView[];
   specialists: AgentView[];
   challenges: ChallengeView[];
+  challengeSlots: ChallengeSlotView[];
+  revision: RevisionView | null;
   rebuttals: RebuttalView[];
   prompts: Array<{ label: string; target: AgentMeta }>;
   verdict: string | null;
   confidence: number | null;
   summary: string | null;
-  radar: Array<{ label: string; value: number; max: number }> | null;
+  radar: Array<{ label: string; value: number; max: number; reason: string | null }> | null;
+  verdictDetail: VerdictDetail | null;
   decisionCards: Array<{ title: string; content: string }>;
   killRisks: string[] | null;
   stats: Array<{ label: string; value: string }>;
@@ -243,6 +298,8 @@ function specialist(run: DebateRun, id: SpecialistRole): AgentView {
     initialPosition: opening?.positionLabel ?? null,
     finalPosition: rebuttal?.positionLabel ?? null,
     delta: initialScore == null || finalScore == null ? null : finalScore - initialScore,
+    openingReason: textValue(opening?.fields.report) ?? textValue(opening?.rationale),
+    changed: typeof rebuttal?.changed === "boolean" ? rebuttal.changed : null,
     reason: rebuttal?.changeReason?.trim() || rebuttal?.rationale?.trim() || null,
     status: statusFor(run, id, complete || Boolean(opening)),
     why: whyFrom([opening, rebuttal]),
@@ -269,45 +326,105 @@ function stagesFor(run: DebateRun | null): StageView[] {
   });
 }
 
-function challengesFor(run: DebateRun, specialists: AgentView[]): ChallengeView[] {
+function challengeSlotsFor(run: DebateRun, specialists: AgentView[]): ChallengeSlotView[] {
   const review = envelope(run, "red_team", "challenge");
   if (!review) return [];
   const targets = stringList(review.fields.challengeTarget);
   const statuses = stringList(review.fields.challengeStatus);
   const claims = stringList(review.fields.challengeClaim);
   const reasons = stringList(review.fields.challengeWhy);
-  if (targets.length === 0) {
-    const legacy = stringList(review.fields.targetedRoles).filter((id): id is SpecialistRole => isSpecialist(id as RoleId));
-    return legacy.map((id, index) => {
-      const target = specialists.find((agent) => agent.id === id)!;
-      const rebuttal = envelope(run, id, "rebuttal");
-      return {
-        slot: index,
-        challenger: byId.red_team,
-        target,
-        claim: legacy.length === 1 ? review.summary : null,
-        challengeWhy: null,
-        response: rebuttal?.summary ?? null,
-        responsePending: !rebuttal,
-      };
-    });
-  }
-  return targets.flatMap((targetId, slot) => {
-    const unavailable = statuses[slot] === "unavailable" || targetId === "unavailable" || !isSpecialist(targetId as RoleId);
-    if (unavailable) return [];
-    const target = specialists.find((agent) => agent.id === targetId);
-    if (!target) return [];
-    const rebuttal = envelope(run, target.id, "rebuttal");
-    return [{
+  const musts = stringList(review.fields.challengeMust);
+  const declined = stringList(review.fields.challengeUnavailable);
+  const slotFor = (slot: number, targetId: string, status: ChallengeSlotStatus): ChallengeSlotView => {
+    const target = specialists.find((agent) => agent.id === targetId) ?? null;
+    const rebuttal = target ? envelope(run, target.id as SpecialistRole, "rebuttal") : undefined;
+    const substantive = status === "substantive";
+    return {
       slot,
-      challenger: byId.red_team,
       target,
-      claim: textValue(claims[slot]),
-      challengeWhy: textValue(reasons[slot]),
+      status,
+      claim: substantive ? textValue(claims[slot]) : null,
+      challengeWhy: substantive ? textValue(reasons[slot]) : null,
+      must: substantive ? textValue(musts[slot]) : null,
+      reason: substantive ? null : textValue(declined[slot]),
       response: rebuttal?.summary ?? null,
       responsePending: !rebuttal,
-    }];
+    };
+  };
+  if (targets.length === 0) {
+    return stringList(review.fields.targetedRoles)
+      .filter((id): id is SpecialistRole => isSpecialist(id as RoleId))
+      .map((id, slot) => slotFor(slot, id, "legacy"));
+  }
+  return targets.map((targetId, slot) => {
+    const unavailable = statuses[slot] === "unavailable" || targetId === "unavailable" || !isSpecialist(targetId as RoleId);
+    return slotFor(slot, targetId, unavailable ? "unavailable" : "substantive");
   });
+}
+
+function challengesFor(slots: ChallengeSlotView[]): ChallengeView[] {
+  return slots
+    .filter((slot): slot is ChallengeSlotView & { target: AgentView } => slot.status !== "unavailable" && slot.target != null)
+    .map((slot) => ({
+      slot: slot.slot,
+      challenger: byId.red_team,
+      target: slot.target,
+      claim: slot.status === "legacy" ? null : slot.claim,
+      challengeWhy: slot.challengeWhy,
+      response: slot.response,
+      responsePending: slot.responsePending,
+    }));
+}
+
+function revisionFrom(run: DebateRun, specialists: AgentView[]): RevisionView | null {
+  const review = envelope(run, "red_team", "challenge");
+  if (!review) return null;
+  const warranted = review.fields.revisionWarranted === true;
+  const targetId = textValue(review.fields.revisionTarget);
+  const position = textValue(review.fields.revisionPosition);
+  const reason = textValue(review.fields.revisionReason);
+  const named = Number(position);
+  return {
+    warranted,
+    target: warranted && targetId ? specialists.find((agent) => agent.id === roleFrom(targetId)) ?? null : null,
+    position: warranted ? position : null,
+    positionScore: warranted && position != null && Number.isInteger(named) && named >= 0 ? named : null,
+    reason,
+  };
+}
+
+function roleFrom(value: string): RoleId | null {
+  const key = value.trim().toLowerCase();
+  return (SPECIALISTS as readonly string[]).includes(key) ? key as RoleId : null;
+}
+
+export function verdictDetailFrom(run: DebateRun | null): VerdictDetail | null {
+  const chair = run ? envelope(run, "chair", "verdict") : undefined;
+  const decision = chair?.decision ?? null;
+  if (!chair || !decision) return null;
+  const field = (key: string) => textValue(chair.fields[key]);
+  return {
+    display: field("displayVerdict") ?? decision.verdict.toUpperCase(),
+    verdict: decision.verdict,
+    confidence: numberValue(chair, "confidence"),
+    brutalSummary: field("brutalSummary"),
+    strongestEvidence: field("strongestEvidence"),
+    strongestArgument: field("strongestArgument"),
+    outweighedArgument: field("outweighedArgument"),
+    weakestAssumption: field("weakestAssumption"),
+    biggestUnresolvedRisk: field("biggestUnresolvedRisk"),
+    whatChanged: field("whatChanged"),
+    changeSource: field("changeSource"),
+    evidenceWeighting: field("evidenceWeighting"),
+    finalNote: field("finalNote"),
+    fatalObjection: field("fatalObjection"),
+    pivotDimension: field("pivotDimension"),
+    pivotDirection: decision.pivotDirection ?? field("pivotDirection"),
+    doNotBuild: chair.fields.doNotBuild === true,
+    debateChanged: typeof chair.fields.debateChanged === "boolean" ? chair.fields.debateChanged : null,
+    nextSteps: decision.nextSteps.filter((step) => step.trim()),
+    killRisks: stringList(chair.fields.killRisks),
+  };
 }
 
 function founderExchanges(messages: DebateMessage[]): FounderExchange[] {
@@ -342,6 +459,7 @@ function radarFrom(chair: RoleEnvelope | undefined): CommitteeView["radar"] {
     label: key[0].toUpperCase() + key.slice(1),
     value: values[index] as number,
     max: 10,
+    reason: textValue(chair.fields[`${key}Reason`]),
   }));
 }
 
@@ -362,7 +480,8 @@ export function toCommitteeView(run: DebateRun | null): CommitteeView {
   const active = run ?? emptyRun();
   const chair = envelope(active, "chair", "verdict");
   const decision = chair?.decision ?? null;
-  const challenges = challengesFor(active, specialists);
+  const challengeSlots = challengeSlotsFor(active, specialists);
+  const challenges = challengesFor(challengeSlots);
   const redComplete = Boolean(envelope(active, "red_team", "challenge"));
   const chairComplete = Boolean(decision);
   const agents: AgentView[] = [
@@ -375,6 +494,8 @@ export function toCommitteeView(run: DebateRun | null): CommitteeView {
       initialPosition: redComplete ? envelope(active, "red_team", "challenge")?.positionLabel ?? null : null,
       finalPosition: null,
       delta: null,
+      openingReason: null,
+      changed: null,
       reason: null,
       status: statusFor(active, "red_team", redComplete),
       why: whyFrom([envelope(active, "red_team", "challenge")]),
@@ -388,6 +509,8 @@ export function toCommitteeView(run: DebateRun | null): CommitteeView {
       initialPosition: decision ? decision.verdict.toUpperCase() : null,
       finalPosition: decision ? decision.verdict.toUpperCase() : null,
       delta: null,
+      openingReason: null,
+      changed: null,
       reason: null,
       status: statusFor(active, "chair", chairComplete),
       why: whyFrom([chair]),
@@ -414,6 +537,8 @@ export function toCommitteeView(run: DebateRun | null): CommitteeView {
     agents,
     specialists,
     challenges,
+    challengeSlots,
+    revision: revisionFrom(active, specialists),
     rebuttals: specialists.map((agent) => {
       const response = envelope(active, agent.id as SpecialistRole, "rebuttal");
       return { agent, targeted: challenges.some((challenge) => challenge.target.id === agent.id),
@@ -429,6 +554,7 @@ export function toCommitteeView(run: DebateRun | null): CommitteeView {
     confidence: numberValue(chair, "confidence"),
     summary: chair?.summary ?? null,
     radar: radarFrom(chair),
+    verdictDetail: verdictDetailFrom(active.id ? active : null),
     decisionCards: decisionCards(decision),
     killRisks: chair && Array.isArray(chair.fields.killRisks) ? stringList(chair.fields.killRisks) : null,
     stats: [
@@ -494,7 +620,10 @@ const decision: ChairDecision = {
   decisiveReasons: ["A clear wedge in a regulated workflow", "Founders can reach early adopters"],
   disagreements: ["The committee differs on whether the buyer feels urgency before compliance pressure."],
   unresolvedRisks: ["Prove renewal after the first compliance cycle", "Show a repeatable channel outside the founder network"],
-  nextSteps: ["Run a seven-day paid concierge pilot with three clinics"],
+  nextSteps: [
+    "Run a seven-day paid concierge pilot with three clinics: the compliance lead brings one upcoming audit, you produce the notice by hand, and success is two clinics agreeing to a paid second cycle.",
+    "Ship a 72-hour MVP that drafts one state's preliminary notice from a single job record; filing stays manual, and only the draft and its deadline alert must work.",
+  ],
   pivotDirection: "Start with clinic compliance teams, not general practice operations.",
 };
 
@@ -531,18 +660,36 @@ export const demoRun: DebateRun = {
       changeReason: null,
       fields: {
         report: "The openings assert adoption, defensibility, and delivery without a recorded buyer action.",
-        challengeStatus: ["substantive", "substantive", "substantive"],
-        challengeTarget: ["vc", "customer", "competitor"],
+        challengeStatus: ["substantive", "substantive", "substantive", "unavailable"],
+        challengeTarget: ["vc", "customer", "competitor", "engineer"],
         challengeClaim: [
           "A budgeted audit week is not a venture-scale buyer.",
           "Interest before an audit is not willingness to pay.",
           "A checklist bundle is not a durable wedge.",
+          "unavailable",
         ],
         challengeWhy: [
           "The VC score assumes renewal that the brief does not show.",
           "The customer position cites interest, not a paid pilot.",
           "The competitor plan does not show why the workflow cannot be copied.",
+          "unavailable",
         ],
+        challengeMust: [
+          "A compliance lead with budget authority renews after the first audit.",
+          "At least one clinic pays for a notice before an audit date is set.",
+          "The evidence workflow holds data an EHR cannot expose without a rebuild.",
+          "unavailable",
+        ],
+        challengeUnavailable: [
+          "unavailable",
+          "unavailable",
+          "unavailable",
+          "The feasibility claim rests on one named connector, and the brief does not dispute that scope.",
+        ],
+        revisionWarranted: true,
+        revisionTarget: "customer",
+        revisionPosition: "80",
+        revisionReason: "The customer score still rests on interest before an audit rather than a paid pilot.",
       },
       decision: null,
       vc: null,
@@ -567,19 +714,32 @@ export const demoRun: DebateRun = {
         report: "Prove a paid compliance wedge before expanding into clinic operations.",
         confidence: 76,
         demand: 7,
+        demandReason: "Audit preparation is a recurring, budgeted obligation rather than a discretionary purchase.",
         buildability: 7,
+        buildabilityReason: "One export connector and a document workflow are enough for a pilot; normalization is the real work.",
         fundability: 5,
+        fundabilityReason: "A per-project fee starts small, and renewal after the first audit is unproven.",
         defensibility: 4,
-        killRisks: [
-          "The audit trigger may not create recurring urgency.",
-          "Large EHR vendors can bundle a shallow version.",
-          "Evidence normalization may slow initial delivery.",
-        ],
+        defensibilityReason: "The workflow is specific but an EHR suite can bundle a shallow checklist into its chart.",
+        brutalSummary: "A real compliance obligation with an unproven buyer: sell the deadline, not the operations platform.",
+        strongestEvidence: "The operations lead already loses the week before an audit, and the brief names the exact workflow involved.",
+        strongestArgument: "Compliance deadlines are dated and unavoidable, so urgency does not have to be manufactured.",
+        outweighedArgument: "A per-clinic operations platform for independent practices.",
+        weakestAssumption: "That clinics will pay per project rather than absorb audit prep into existing headcount.",
+        evidenceWeighting: "The Red Team's separation of interest from payment carried more weight than the openings' market estimate because the brief records no paid buyer.",
         whatChanged: "The VC and customer scores fell after the Red Team separated interest from payment.",
         debateChanged: true,
         changeSource: "red_team",
         changeExcerpt: "Interest before an audit is not willingness to pay.",
         biggestUnresolvedRisk: "Prove renewal after the first compliance cycle",
+        pivotDimension: "customer",
+        pivotDirection: "Start with clinic compliance teams, not general practice operations.",
+        finalNote: "Do not expand into clinic operations yet. Start with clinic compliance teams, not general practice operations.",
+        killRisks: [
+          "The audit trigger may not create recurring urgency.",
+          "Large EHR vendors can bundle a shallow version.",
+          "Evidence normalization may slow initial delivery.",
+        ],
       },
       decision,
       vc: null,
