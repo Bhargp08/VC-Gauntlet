@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { loadTags, main, readTaxonomy } from './load_tags.ts';
+import { cleanupCliRun, runCliBothWays } from './cli_symlink_harness.ts';
 
 function fixture(t: { after: (fn: () => void) => void }) {
   const dir = mkdtempSync(resolve(tmpdir(), 'failure-tags-'));
@@ -116,4 +117,15 @@ test('reports 20 newly inserted samples with canonical company names and exact q
   assert.equal(result.samples[0].company, 'Example');
   assert.equal(result.samples[0].source_quote, quotes[0]);
   assert.ok(f.logs.some(line => line.includes('"verificationSkipped":0')));
+});
+
+test('CLI entry guard executes through a symlinked directory', () => {
+  const run = runCliBothWays(new URL('./load_tags.ts', import.meta.url), ['--nope']);
+  try {
+    for (const result of [run.linked, run.direct]) {
+      assert.equal(result.status, 1, result.stderr);
+      assert.match(result.stderr, /Tag load failed: Usage: node load_tags.ts/);
+      assert.equal(result.stdout.trim(), '');
+    }
+  } finally { cleanupCliRun(run.root); }
 });

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { spawnSync } from 'node:child_process';
+import { cleanupCliRun, runCliBothWays } from './cli_symlink_harness.ts';
 import { discoveryQuery, detailQuery, main, mapEntity, newCounts, queryClient, retryAfter, writeEntity } from './ingest_wikidata.ts';
 import { normalizeName } from './lib/normalize.ts';
 import { canWriteStatus, rank } from './lib/status_precedence.ts';
@@ -214,4 +215,15 @@ test('entity transaction rolls back company, mapping and provenance if an extern
     assert.equal(counts.created, 0);
     for (const table of ['companies', 'external_ids', 'provenance']) assert.equal(db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get()?.n, 0);
   } finally { db.close(); }
+});
+
+test('CLI entry guard executes through a symlinked directory', () => {
+  const run = runCliBothWays(new URL('./ingest_wikidata.ts', import.meta.url));
+  try {
+    for (const result of [run.linked, run.direct]) {
+      assert.equal(result.status, 1, result.stderr);
+      assert.match(result.stderr, /Wikidata ingestion failed: WIKIDATA_USER_AGENT is required/);
+      assert.equal(result.stdout.trim(), '');
+    }
+  } finally { cleanupCliRun(run.root); }
 });

@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { spawnSync } from 'node:child_process';
 import { SECTORS, parseTable, download, loadRows, run } from '../scripts/load_macro_rates.ts';
+import { cleanupCliRun, runCliBothWays } from '../scripts/cli_symlink_harness.ts';
 
 const fixture = await readFile(new URL('./fixtures/table7.txt', import.meta.url), 'utf8');
 const silent = () => {};
@@ -151,4 +152,15 @@ test('file transaction rolls back all its rows on a database error', () => {
     assert.throws(() => loadRows(db, [...rows, { ...rows[0], pct_survived: 101 }]));
     assert.equal(db.prepare('SELECT count(*) AS n FROM macro_rates').get().n, 0);
   } finally { db.close(); }
+});
+
+test('CLI entry guard executes through a symlinked directory', () => {
+  const run = runCliBothWays(new URL('../scripts/load_macro_rates.ts', import.meta.url), ['--nope']);
+  try {
+    for (const result of [run.linked, run.direct]) {
+      assert.equal(result.status, 1, result.stderr);
+      assert.match(result.stderr, /Usage: node data-pipeline\/scripts\/load_macro_rates.ts/);
+      assert.equal(result.stdout.trim(), '');
+    }
+  } finally { cleanupCliRun(run.root); }
 });

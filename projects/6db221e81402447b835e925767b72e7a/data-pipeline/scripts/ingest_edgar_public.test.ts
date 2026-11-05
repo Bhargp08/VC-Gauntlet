@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { cleanupCliRun, runCliBothWays } from './cli_symlink_harness.ts';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
@@ -150,6 +151,17 @@ test('SEC retries only after failure with bounded backoff', async () => {
 test('main fails before network or database access without SEC_USER_AGENT', async()=> {
   const saved=process.env.SEC_USER_AGENT; delete process.env.SEC_USER_AGENT;
   try { await assert.rejects(main([]),/SEC_USER_AGENT/); } finally { if(saved!==undefined) process.env.SEC_USER_AGENT=saved; }
+});
+
+test('CLI entry guard executes through a symlinked directory', () => {
+  const run = runCliBothWays(new URL('./ingest_edgar_public.ts', import.meta.url));
+  try {
+    for (const result of [run.linked, run.direct]) {
+      assert.equal(result.status, 1, result.stderr);
+      assert.match(result.stderr, /SEC_USER_AGENT is required \(organization and contact email\)/);
+      assert.equal(result.stdout.trim(), '');
+    }
+  } finally { cleanupCliRun(run.root); }
 });
 
 test('live 2023 Q1 discovery and three-company ingestion sample', {skip: !process.env.EDGAR_LIVE_QUARTER}, async () => {

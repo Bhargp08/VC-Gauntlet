@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { cleanupCliRun, runCliBothWays } from './cli_symlink_harness.ts';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { batchYear, fetchDirectory, ingestDirectory, main, mapStatus } from './ingest_yc.ts';
@@ -160,4 +162,17 @@ test('later Kaggle ingestion shares name matching and preserves unknown YC statu
       assert.equal(check.prepare('SELECT count(*) AS n FROM external_ids').get()!.n, 2);
     } finally { check.close(); }
   } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('CLI entry guard executes through a symlinked directory', () => {
+  const dbPath = join(dirname(fileURLToPath(new URL('./ingest_yc.ts', import.meta.url))), '..', 'outcomes.db');
+  const run = runCliBothWays(new URL('./ingest_yc.ts', import.meta.url), [], true);
+  try {
+    for (const result of [run.linked, run.direct]) {
+      assert.equal(result.status, 1, result.stderr);
+      assert.match(result.stderr, /YC ingestion failed: network blocked by cli regression test/);
+      assert.equal(result.stdout.trim(), '');
+    }
+    assert.equal(existsSync(dbPath), false);
+  } finally { cleanupCliRun(run.root); }
 });

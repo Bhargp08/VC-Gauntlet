@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
+import { cleanupCliRun, runCliBothWays } from './cli_symlink_harness.ts';
 import { normalizeName } from './lib/normalize.ts';
 import { ingestDirectory } from './ingest_yc.ts';
 import { collectLatest, discoverQuarters, filingDate, ingest, newStats, readFilings, readZip, requireUserAgent, secClient, SOURCE, type Filing } from './ingest_formd.ts';
@@ -196,4 +197,15 @@ test('Form D shares punctuation normalization with YC and preserves its status a
     assert.equal(db.prepare('SELECT count(*) AS n FROM external_ids').get()!.n, 2);
     assert.equal(db.prepare('SELECT source_dataset FROM provenance WHERE field=?').get('status')!.source_dataset, 'yc_directory');
   } finally { db.close(); }
+});
+
+test('CLI entry guard executes through a symlinked directory', () => {
+  const run = runCliBothWays(new URL('./ingest_formd.ts', import.meta.url));
+  try {
+    for (const result of [run.linked, run.direct]) {
+      assert.equal(result.status, 1, result.stderr);
+      assert.match(result.stderr, /Form D import failed: SEC_USER_AGENT is required/);
+      assert.equal(result.stdout.trim(), '');
+    }
+  } finally { cleanupCliRun(run.root); }
 });
