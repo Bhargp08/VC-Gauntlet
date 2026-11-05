@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { spawnSync } from 'node:child_process';
-import { cleanupCliRun, runCliBothWays } from './cli_symlink_harness.ts';
+import { fileURLToPath } from 'node:url';
 import { discoveryQuery, detailQuery, main, mapEntity, newCounts, queryClient, retryAfter, writeEntity } from './ingest_wikidata.ts';
 import { normalizeName } from './lib/normalize.ts';
 import { canWriteStatus, rank } from './lib/status_precedence.ts';
@@ -217,13 +217,21 @@ test('entity transaction rolls back company, mapping and provenance if an extern
   } finally { db.close(); }
 });
 
-test('CLI entry guard executes through a symlinked directory', () => {
-  const run = runCliBothWays(new URL('./ingest_wikidata.ts', import.meta.url));
+test('CLI through a symlinked directory runs instead of exiting silently', () => {
+  const pipeline = fileURLToPath(new URL('../', import.meta.url));
+  const root = mkdtempSync(join(tmpdir(), 'wikidata-link-'));
+  const alias = join(root, 'linked');
+  symlinkSync(pipeline, alias, 'dir');
+  const env = { ...process.env };
+  delete env.WIKIDATA_USER_AGENT;
+  delete env.SEC_USER_AGENT;
   try {
-    for (const result of [run.linked, run.direct]) {
-      assert.equal(result.status, 1, result.stderr);
-      assert.match(result.stderr, /Wikidata ingestion failed: WIKIDATA_USER_AGENT is required/);
-      assert.equal(result.stdout.trim(), '');
+    // Explicit directory alias reproduces macOS /tmp -> /private/tmp on Linux too.
+    for (const directory of [alias, pipeline]) {
+      const cli = spawnSync(process.execPath, [join(directory, 'scripts/ingest_wikidata.ts')], { cwd: root, env, encoding: 'utf8' });
+      assert.equal(cli.status, 1, cli.stderr);
+      assert.match(cli.stderr, /Wikidata ingestion failed: WIKIDATA_USER_AGENT is required/);
+      assert.equal(cli.stdout.trim(), '', cli.stdout);
     }
-  } finally { cleanupCliRun(run.root); }
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

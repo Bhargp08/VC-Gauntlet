@@ -1,9 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { cleanupCliRun, runCliBothWays } from './cli_symlink_harness.ts';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { normalizeName } from './lib/normalize.ts';
 import { classify, detectChapter, extractItems, ingestCompanies, newCounts, parseFormIndex, SecClient, searchBankruptcies, loadCompany, main } from './ingest_edgar_public.ts';
@@ -153,15 +155,23 @@ test('main fails before network or database access without SEC_USER_AGENT', asyn
   try { await assert.rejects(main([]),/SEC_USER_AGENT/); } finally { if(saved!==undefined) process.env.SEC_USER_AGENT=saved; }
 });
 
-test('CLI entry guard executes through a symlinked directory', () => {
-  const run = runCliBothWays(new URL('./ingest_edgar_public.ts', import.meta.url));
+test('CLI through a symlinked directory runs instead of exiting silently', () => {
+  const pipeline = fileURLToPath(new URL('../', import.meta.url));
+  const root = mkdtempSync(join(tmpdir(), 'edgar-link-'));
+  const alias = join(root, 'linked');
+  symlinkSync(pipeline, alias, 'dir');
+  const env = { ...process.env };
+  delete env.SEC_USER_AGENT;
+  delete env.WIKIDATA_USER_AGENT;
   try {
-    for (const result of [run.linked, run.direct]) {
-      assert.equal(result.status, 1, result.stderr);
-      assert.match(result.stderr, /SEC_USER_AGENT is required \(organization and contact email\)/);
-      assert.equal(result.stdout.trim(), '');
+    // Explicit directory alias reproduces macOS /tmp -> /private/tmp on Linux too.
+    for (const directory of [alias, pipeline]) {
+      const cli = spawnSync(process.execPath, [join(directory, 'scripts/ingest_edgar_public.ts')], { cwd: root, env, encoding: 'utf8' });
+      assert.equal(cli.status, 1, cli.stderr);
+      assert.match(cli.stderr, /SEC_USER_AGENT is required \(organization and contact email\)/);
+      assert.equal(cli.stdout.trim(), '', cli.stdout);
     }
-  } finally { cleanupCliRun(run.root); }
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test('live 2023 Q1 discovery and three-company ingestion sample', {skip: !process.env.EDGAR_LIVE_QUARTER}, async () => {

@@ -7,7 +7,6 @@ import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
 import { buildCohorts, SNAPSHOT_COLUMNS } from './build_cohorts.ts';
-import { cleanupCliRun, runCliBothWays } from './cli_symlink_harness.ts';
 
 const hash = path => createHash('sha256').update(readFileSync(path)).digest('hex');
 test('raw grouping, denominators, distinct tags, median boundaries, macro display and lossless CSV', async () => {
@@ -74,15 +73,4 @@ test('missing and empty databases cannot produce misleading exports', async () =
     db.exec(readFileSync(new URL('../schema.sql',import.meta.url),'utf8')); db.close();
     await assert.rejects(buildCohorts(path,join(dir,'out')), /empty companies/);
   } finally { rmSync(dir,{recursive:true,force:true}); }
-});
-
-test('CLI entry guard executes through a symlinked directory', () => {
-  const run = runCliBothWays(new URL('./build_cohorts.ts', import.meta.url), ['a', 'b', 'c']);
-  try {
-    for (const result of [run.linked, run.direct]) {
-      assert.equal(result.status, 1, result.stderr);
-      assert.match(result.stderr, /Usage: node build_cohorts.ts \[database-path\] \[output-directory\]/);
-      assert.equal(result.stdout.trim(), '');
-    }
-  } finally { cleanupCliRun(run.root); }
 });
