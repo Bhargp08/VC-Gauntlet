@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { createWriteStream, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { createWriteStream, mkdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Readable } from 'node:stream';
@@ -76,15 +76,19 @@ export async function buildCohorts(dbPath, outDir) {
     const output = [...cohorts.entries()].sort(([a], [b]) => compare(a, b)).map(([, c]) => {
       const [industry, business_model, company_scale] = c.dimensions;
       const result = { industry, business_model, company_scale, n: c.n, tagged_n: c.tagged_n, thin: c.n < THIN_COHORT_N };
-      for (const status of STATUSES) result[`pct_${status}`] = { value: c.statuses[status] / c.n * 100, count: c.statuses[status], n: c.n };
-      for (const type of ['root', 'final']) result[`${type}_failure_tags`] = [...c[type]]
-        .sort(([a, na], [b, nb]) => nb - na || compare(a, b))
-        .map(([tag, count]) => ({ tag, count, share: count / c.tagged_n, tagged_n: c.tagged_n }));
-      if (c.gaps.length >= MIN_MEDIAN_N) {
-        c.gaps.sort((a, b) => a - b);
-        const middle = Math.floor(c.gaps.length / 2);
-        result.median_funding_to_closure_months = { value: c.gaps.length % 2 ? c.gaps[middle] : (c.gaps[middle - 1] + c.gaps[middle]) / 2,
-          sample_n: c.gaps.length, precision: 'year', calculation: '(dissolved_year - last_funding_year) * 12' };
+      // n < 30 is insufficient_data. Keep identity, n, and tagged_n. The labeled macro block below stays separate.
+      if (result.thin) result.insufficient_data = true;
+      else {
+        for (const status of STATUSES) result[`pct_${status}`] = { value: c.statuses[status] / c.n * 100, count: c.statuses[status], n: c.n };
+        for (const type of ['root', 'final']) result[`${type}_failure_tags`] = [...c[type]]
+          .sort(([a, na], [b, nb]) => nb - na || compare(a, b))
+          .map(([tag, count]) => ({ tag, count, share: count / c.tagged_n, tagged_n: c.tagged_n }));
+        if (c.gaps.length >= MIN_MEDIAN_N) {
+          c.gaps.sort((a, b) => a - b);
+          const middle = Math.floor(c.gaps.length / 2);
+          result.median_funding_to_closure_months = { value: c.gaps.length % 2 ? c.gaps[middle] : (c.gaps[middle - 1] + c.gaps[middle]) / 2,
+            sample_n: c.gaps.length, precision: 'year', calculation: '(dissolved_year - last_funding_year) * 12' };
+        }
       }
       const sector = Object.hasOwn(INDUSTRY_TO_BLS_SECTOR, industry) ? INDUSTRY_TO_BLS_SECTOR[industry] : undefined;
       const rates = result.thin && sector ? macro.filter(row => row.industry === sector) : [];
@@ -110,7 +114,7 @@ export async function buildCohorts(dbPath, outDir) {
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   const base = resolve(dirname(fileURLToPath(import.meta.url)), '..');
   const args = process.argv.slice(2);
   if (args.length > 2) throw new Error('Usage: node build_cohorts.ts [database-path] [output-directory]');

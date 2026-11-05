@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
-import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { loadTags, main, readTaxonomy } from './load_tags.ts';
 
@@ -116,4 +118,30 @@ test('reports 20 newly inserted samples with canonical company names and exact q
   assert.equal(result.samples[0].company, 'Example');
   assert.equal(result.samples[0].source_quote, quotes[0]);
   assert.ok(f.logs.some(line => line.includes('"verificationSkipped":0')));
+});
+
+test('CLI through a symlinked directory runs instead of exiting silently', () => {
+  const pipeline = fileURLToPath(new URL('../', import.meta.url));
+  const root = mkdtempSync(resolve(tmpdir(), 'tags-link-'));
+  const dbPath = resolve(root, 'outcomes.db');
+  const db = new DatabaseSync(dbPath);
+  db.exec(readFileSync(new URL('../schema.sql', import.meta.url), 'utf8'));
+  db.close();
+  const alias = resolve(root, 'linked');
+  symlinkSync(pipeline, alias, 'dir');
+  try {
+    // Explicit directory alias reproduces macOS /tmp -> /private/tmp on Linux too.
+    for (const directory of [alias, pipeline]) {
+      const cli = spawnSync(process.execPath, [
+        resolve(directory, 'scripts/load_tags.ts'),
+        '--taxonomy-only', '--db', dbPath, '--taxonomy', resolve(pipeline, 'taxonomy.json'),
+      ], { cwd: root, encoding: 'utf8' });
+      assert.equal(cli.status, 0, cli.stderr);
+      assert.ok(cli.stdout.trim(), `CLI must execute through ${directory}`);
+      assert.match(cli.stdout, /Tag load summary/);
+    }
+    const check = new DatabaseSync(dbPath);
+    try { assert.equal(check.prepare('SELECT count(*) AS n FROM taxonomy').get()?.n, 14); }
+    finally { check.close(); }
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
