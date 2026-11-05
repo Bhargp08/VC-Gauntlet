@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { batchYear, fetchDirectory, ingestDirectory, main, mapStatus } from './ingest_yc.ts';
@@ -160,4 +162,26 @@ test('later Kaggle ingestion shares name matching and preserves unknown YC statu
       assert.equal(check.prepare('SELECT count(*) AS n FROM external_ids').get()!.n, 2);
     } finally { check.close(); }
   } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('CLI through a symlinked directory runs instead of exiting silently', () => {
+  const pipeline = fileURLToPath(new URL('../', import.meta.url));
+  const root = mkdtempSync(join(tmpdir(), 'yc-link-'));
+  const preload = join(root, 'block-fetch.mjs');
+  writeFileSync(preload, 'globalThis.fetch = async () => { throw new Error("network blocked by cli regression test"); };\n');
+  const alias = join(root, 'linked');
+  symlinkSync(pipeline, alias, 'dir');
+  const env = { ...process.env, NODE_USE_ENV_PROXY: '1', HTTP_PROXY: 'http://127.0.0.1:9', HTTPS_PROXY: 'http://127.0.0.1:9' };
+  delete env.SEC_USER_AGENT;
+  delete env.WIKIDATA_USER_AGENT;
+  try {
+    // Explicit directory alias reproduces macOS /tmp -> /private/tmp on Linux too.
+    for (const directory of [alias, pipeline]) {
+      const cli = spawnSync(process.execPath, ['--import', preload, join(directory, 'scripts/ingest_yc.ts')], { cwd: root, env, encoding: 'utf8' });
+      assert.equal(cli.status, 1, cli.stderr);
+      assert.match(cli.stderr, /YC ingestion failed: network blocked by cli regression test/);
+      assert.equal(cli.stdout.trim(), '', cli.stdout);
+    }
+    assert.equal(existsSync(join(pipeline, 'outcomes.db')), false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

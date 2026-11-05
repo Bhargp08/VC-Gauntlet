@@ -1,7 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { normalizeName } from './lib/normalize.ts';
 import { ingestDirectory } from './ingest_yc.ts';
 import { collectLatest, discoverQuarters, filingDate, ingest, newStats, readFilings, readZip, requireUserAgent, secClient, SOURCE, type Filing } from './ingest_formd.ts';
@@ -196,4 +200,23 @@ test('Form D shares punctuation normalization with YC and preserves its status a
     assert.equal(db.prepare('SELECT count(*) AS n FROM external_ids').get()!.n, 2);
     assert.equal(db.prepare('SELECT source_dataset FROM provenance WHERE field=?').get('status')!.source_dataset, 'yc_directory');
   } finally { db.close(); }
+});
+
+test('CLI through a symlinked directory runs instead of exiting silently', () => {
+  const pipeline = fileURLToPath(new URL('../', import.meta.url));
+  const root = mkdtempSync(join(tmpdir(), 'formd-link-'));
+  const alias = join(root, 'linked');
+  symlinkSync(pipeline, alias, 'dir');
+  const env = { ...process.env };
+  delete env.SEC_USER_AGENT;
+  delete env.WIKIDATA_USER_AGENT;
+  try {
+    // Explicit directory alias reproduces macOS /tmp -> /private/tmp on Linux too.
+    for (const directory of [alias, pipeline]) {
+      const cli = spawnSync(process.execPath, [join(directory, 'scripts/ingest_formd.ts')], { cwd: root, env, encoding: 'utf8' });
+      assert.equal(cli.status, 1, cli.stderr);
+      assert.match(cli.stderr, /Form D import failed: SEC_USER_AGENT is required/);
+      assert.equal(cli.stdout.trim(), '', cli.stdout);
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

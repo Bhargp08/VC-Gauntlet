@@ -1,8 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { spawnSync } from 'node:child_process';
 import { SECTORS, parseTable, download, loadRows, run } from '../scripts/load_macro_rates.ts';
@@ -151,4 +153,28 @@ test('file transaction rolls back all its rows on a database error', () => {
     assert.throws(() => loadRows(db, [...rows, { ...rows[0], pct_survived: 101 }]));
     assert.equal(db.prepare('SELECT count(*) AS n FROM macro_rates').get().n, 0);
   } finally { db.close(); }
+});
+
+test('CLI through a symlinked directory runs instead of exiting silently', () => {
+  const pipeline = fileURLToPath(new URL('..', import.meta.url));
+  const root = mkdtempSync(join(tmpdir(), 'macro-link-'));
+  const cache = join(root, 'cache');
+  const dbPath = join(root, 'outcomes.db');
+  mkdirSync(cache);
+  for (const sector of SECTORS) writeFileSync(join(cache, `us_age_naics_${sector}_table7.txt`), fixture);
+  const alias = join(root, 'linked');
+  symlinkSync(pipeline, alias, 'dir');
+  try {
+    // Explicit directory alias reproduces macOS /tmp -> /private/tmp on Linux too.
+    for (const directory of [alias, pipeline]) {
+      const cli = spawnSync(process.execPath, [join(directory, 'scripts/load_macro_rates.ts'),
+        '--offline', '--db', dbPath, '--cache', cache], { cwd: root, encoding: 'utf8' });
+      assert.equal(cli.status, 0, cli.stderr);
+      assert.ok(cli.stdout.trim(), `CLI must execute through ${directory}`);
+      assert.match(cli.stdout, /Summary:/);
+    }
+    const db = new DatabaseSync(dbPath);
+    try { assert.equal(db.prepare('SELECT count(*) AS n FROM macro_rates').get().n, 5); }
+    finally { db.close(); }
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
