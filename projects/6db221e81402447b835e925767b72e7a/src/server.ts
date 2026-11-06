@@ -109,8 +109,14 @@ function withValidationFeedback(provider: ModelClient, role: RoleId, failure?: D
     "summary, rationale and positionLabel must be top-level strings; fields is a flat object.",
     "Return the full required envelope, not only the corrected field.",
   ];
+  if (role === "vc" || role === "competitor" || role === "customer" || role === "engineer") {
+    reminders.push("At stage rebuttal include top-level changed (a JSON boolean true or false, never the strings \"true\"/\"false\" and never only inside fields), top-level changeReason (a nonempty string), and the full scorecard in fields; neither summary nor a prose claim substitutes for these keys.");
+  }
   if (role === "vc" || role === "competitor") {
-    reminders.push("Rebuttal quotes belong in fields.challengeReference, never a top-level challengeReference. At stage rebuttal include top-level changed (a JSON boolean, never a string), top-level changeReason (a string), and the full scorecard in fields; neither summary nor a prose claim substitutes for these keys.");
+    reminders.push("Rebuttal quotes belong in fields.challengeReference, never a top-level challengeReference.");
+  }
+  if (role === "customer" || role === "engineer") {
+    reminders.push("changed must match the scorecard: false only when the opening score and positionLabel are both unchanged; true only when score or positionLabel differs from the opening.");
   }
   if (role === "competitor") {
     reminders.push("If naming an incumbent absent from the brief, repeat its exact name in an assumption or unknown claim.");
