@@ -479,6 +479,28 @@ describe("Chair recovery", () => {
     expect(parsed.value.summary).toContain("FINAL VERDICT: PIVOT");
     expect(parsed.value.summary).not.toContain("MAYBE");
   });
+
+  it("accepts disagreement specialist names case-insensitively or as role ids, without inventing names", () => {
+    const run = ready({ customer: "will not switch", engineer: "buildable" });
+    const lower = normalizeChairPayload(run, payload("KILL", {
+      disagreements: ["customer remains skeptical while engineer stays buildable."],
+      fields: { finalNote: "Stop. Do not build this wedge." },
+    }));
+    expect(lower.ok, JSON.stringify(lower)).toBe(true);
+
+    const ids = normalizeChairPayload(run, payload("KILL", {
+      disagreements: ["vc and competitor still diverge on whether this is fundable."],
+      fields: { finalNote: "Stop. Do not build this wedge." },
+    }));
+    expect(ids.ok, JSON.stringify(ids)).toBe(true);
+
+    const unnamed = normalizeChairPayload(run, payload("KILL", {
+      disagreements: ["The buyer and the builder still diverge on switching."],
+      fields: { finalNote: "Stop. Do not build this wedge." },
+    }));
+    expect(unnamed.ok).toBe(false);
+    if (!unnamed.ok) expect(unnamed.message).toMatch(/resolve the specialists' disagreement/i);
+  });
 });
 
 

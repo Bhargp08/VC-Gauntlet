@@ -256,6 +256,25 @@ function latestSpecialistLabels(run: DebateRun): string[] {
   }).filter(Boolean);
 }
 
+/**
+ * Whether decision.disagreements names a specialist. Accepts the display label or role id
+ * case-insensitively (e.g. "customer", "Customer", "vc") without rewriting the model's text.
+ */
+function disagreementsNameSpecialist(blob: string, role: (typeof SPECIALIST_ROLES)[number]): boolean {
+  const label = ROLE_LABEL[role].toLowerCase();
+  if (role === "vc" || label.length <= 2) {
+    return new RegExp(`\\b${role}\\b`, "i").test(blob) || new RegExp(`\\b${label}\\b`, "i").test(blob);
+  }
+  return blob.includes(label) || new RegExp(`\\b${role}\\b`, "i").test(blob);
+}
+
+function namedDisagreeingSpecialists(disagreements: string[]): string[] {
+  const blob = disagreements.join(" ").toLowerCase();
+  return SPECIALIST_ROLES.filter((role) => disagreementsNameSpecialist(blob, role)).map(
+    (role) => ROLE_LABEL[role],
+  );
+}
+
 function roleChanged(run: DebateRun, role: string): boolean | null {
   const rebuttal = run.messages.find(
     (message) => message.speaker === role && message.stage === "rebuttal",
@@ -544,7 +563,7 @@ export function normalizeChairPayload(
   }
   const labels = latestSpecialistLabels(run);
   if (new Set(labels).size > 1) {
-    const named = Object.values(ROLE_LABEL).filter((label) => disagreements.join(" ").includes(label));
+    const named = namedDisagreeingSpecialists(disagreements);
     if (named.length < 2) return fail("The Chair must resolve the specialists' disagreement.");
   }
   if (text(fields.formattedVerdict)) {
