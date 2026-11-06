@@ -13,10 +13,13 @@ sqlite3 outcomes.db < schema.sql
 ```
 
 `schema.sql` creates the empty tables in a transaction, including nullable
-`companies.state` and `identity_reviews`. It does not seed the vocabulary.
+`companies.incorporation_jurisdiction`, `companies.business_address_state`,
+and `identity_reviews`. It does not seed the vocabulary.
 `scripts/lib/migrate.ts` adds those objects to a database created before
-them, without rewriting company ids or rows. Run it before Form D writes to
-an older file; fresh databases already include the objects. `taxonomy.json` is the single source of truth for the
+them, without rewriting company ids or rows and without reading filings.
+Run it before Form D writes to an older file; fresh databases already
+include the objects. A leftover `state` column from the unreleased
+combined-token draft is ignored and is not the match key. `taxonomy.json` is the single source of truth for the
 agreed CB Insights-derived categories and their root/final variants; the
 descriptions are local explanations, not quotations from source material.
 
@@ -39,7 +42,8 @@ partition or exclusion rule. It and `status` are required, default to
 | `id` | Source-independent UUID stored as TEXT; assigned once by the importer and retained on updates. |
 | `name`, `name_normalized` | Display name and required normalized name for exact matching. |
 | `industry`, `business_model`, `country` | Optional source-supplied company attributes. |
-| `state` | Optional exact identity token. NULL means unknown and is not a match key. Form D stores `STATEORCOUNTRY\|JURISDICTIONOFINC`. |
+| `incorporation_jurisdiction` | Optional exact incorporation jurisdiction. NULL is unknown and is not a match wildcard. Form D stores normalized `JURISDICTIONOFINC` and matches on it. |
+| `business_address_state` | Optional business-address code from SEC `STATEORCOUNTRY`. Not an identity key. |
 | `founded_year`, `dissolved_year`, `last_funding_year` | Optional INTEGER calendar years; dissolution cannot precede founding when both are known. |
 | `total_funding_usd` | Optional REAL funding amount in USD, constrained to be nonnegative. |
 | `status` | `operating`, `closed`, `acquired`, or `unknown`. |
@@ -72,15 +76,16 @@ Later importers must follow this matching sequence:
 3. If matched, reuse its UUID and add the external mapping. Otherwise generate
    a new UUID, insert the company, and add the mapping in one transaction.
 
-Form D does not use step 2. After the CIK exact id, it matches only when
-normalized name and `state` are both known and that pair hits exactly one
-row. A missing state, or more than one row with the same name and state, is
-recorded in `identity_reviews` and does not merge. Name-only and
-name-plus-year are not confident Form D matches. The stored state is the
-exact pair of SEC `STATEORCOUNTRY` and `JURISDICTIONOFINC` because those
-fields are different facts (address code versus incorporation name) and
-disagree on a filing; choosing only one of them is a separate contract
-decision and is not done here.
+Form D does not use step 2. Bharg's rule is that incorporation jurisdiction
+is the match key and business-address state stays a separate fact. After the
+CIK exact id, Form D matches only when the normalized name and a known
+`incorporation_jurisdiction` hit exactly one row. Unknown jurisdiction does
+not match any name. More than one row with the same name and jurisdiction is
+recorded in `identity_reviews` and is not merged. A different non-NULL
+jurisdiction or address already stored on the matched row is left in place;
+the incoming value is kept in `identity_reviews.detail`. Name-only and
+name-plus-year are not confident Form D matches. `JURISDICTIONOFINC` is stored
+as normalized text, not mapped onto the address code.
 
 `UNIQUE(name_normalized, founded_year)` rejects duplicate known name/year
 pairs. SQLite permits multiple rows with the same normalized name and NULL

@@ -21,9 +21,11 @@ CREATE TABLE companies (
     company_scale TEXT NOT NULL DEFAULT 'unknown'
         CHECK (company_scale IN ('startup', 'smb', 'public', 'enterprise', 'unknown')),
     source_dataset TEXT NOT NULL,
-    -- NULL state is unknown and is not an identity key. Form D stores the
-    -- exact STATEORCOUNTRY|JURISDICTIONOFINC pair; other sources leave it NULL.
-    state TEXT,
+    -- NULL incorporation jurisdiction is unknown and is not a match wildcard.
+    -- Form D matches on this value, never on the business address.
+    incorporation_jurisdiction TEXT,
+    -- SEC STATEORCOUNTRY. Stored and attributed separately; not an identity key.
+    business_address_state TEXT,
     CHECK (dissolved_year >= founded_year),
     UNIQUE (name_normalized, founded_year)
 );
@@ -72,6 +74,8 @@ CREATE TABLE identity_reviews (
     candidate_company_id TEXT NOT NULL REFERENCES companies(id),
     reason TEXT NOT NULL,
     recorded_at TEXT NOT NULL,
+    -- Incoming value that was not written, such as a conflicting jurisdiction.
+    detail TEXT,
     PRIMARY KEY (source_dataset, native_id, candidate_company_id, reason)
 );
 

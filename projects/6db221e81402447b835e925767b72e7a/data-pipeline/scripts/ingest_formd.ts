@@ -17,7 +17,7 @@ type Row = Record<string, string>;
 export type Filing = {
   accession: string; fileNumber: string; date: string; cik: string;
   name: string; foundedYear: number | null; amount: number | null;
-  state: string | null;
+  jurisdiction: string | null; addressState: string | null;
 };
 export type Stats = {
   zipsDownloaded: number; zipsCached: number; filingsRead: number; filingsInScope: number;
@@ -29,21 +29,17 @@ export function newStats(): Stats {
     skipped: {}, matchedById: 0, matchedByName: 0, companiesCreated: 0, companiesUpdated: 0, ambiguous: 0 };
 }
 
-/**
- * Form D identity state. SEC publishes two different geographic fields that
- * disagree on essentially every filing: STATEORCOUNTRY is an address code
- * (CA, NY, E9) and JURISDICTIONOFINC is an incorporation name (DELAWARE).
- * A confident match requires both, joined exactly. Either side missing, or
- * an address code that is not a 2-character token, is unknown and must not
- * fall back to a name-only or name-plus-year merge. XX is the SEC unknown
- * code. This does not map DELAWARE to DE.
- */
-export function identityState(addressCode: string | null | undefined, jurisdiction: string | null | undefined): string | null {
-  const address = (addressCode ?? '').trim().toUpperCase();
-  const place = (jurisdiction ?? '').trim().toUpperCase().replace(/\s+/gu, ' ').replaceAll('|', '/');
+/** Incorporation jurisdiction is the Form D match key. Blank is unknown, not a wildcard. Names such as DELAWARE are not mapped to codes. */
+export function normalizeJurisdiction(value: string | null | undefined): string | null {
+  const place = (value ?? '').trim().toUpperCase().replace(/\s+/gu, ' ');
+  return place || null;
+}
+
+/** Business-address state is stored separately and is not an identity key. XX is the SEC unknown code. */
+export function normalizeAddressState(value: string | null | undefined): string | null {
+  const address = (value ?? '').trim().toUpperCase();
   if (!/^[A-Z0-9]{2}$/u.test(address) || address === 'XX') return null;
-  if (!place) return null;
-  return `${address}|${place}`;
+  return address;
 }
 
 export function requireUserAgent(value = process.env.SEC_USER_AGENT): string {
@@ -222,7 +218,7 @@ export function readFilings(tables: Record<string, string>, stats: Stats): Filin
     const foundedYear = /^\d{4}$/u.test(year) && Number(year) > 0 && Number(year) <= Number(date!.slice(0, 4)) ? Number(year) : null;
     result.push({ accession: submission.ACCESSIONNUMBER, fileNumber: submission.FILE_NUM, date: date!,
       cik: String(Number(issuer!.CIK)), name: issuer!.ENTITYNAME, foundedYear, amount: amountSold(offering!.TOTALAMOUNTSOLD),
-      state: identityState(issuer!.STATEORCOUNTRY, issuer!.JURISDICTIONOFINC) });
+      jurisdiction: normalizeJurisdiction(issuer!.JURISDICTIONOFINC), addressState: normalizeAddressState(issuer!.STATEORCOUNTRY) });
     stats.filingsInScope++;
   }
   return result;
@@ -252,9 +248,10 @@ export function ingest(db: DatabaseSync, latest: Map<string, Filing>, stats: Sta
       ON CONFLICT(company_id, field) DO UPDATE SET source_dataset=excluded.source_dataset, fetched_at=excluded.fetched_at`);
     const record = (id: string, field: string) => provenance.run(id, field, SOURCE, fetchedAt);
     const external = db.prepare('SELECT company_id FROM external_ids WHERE source_dataset=? AND native_id=?');
-    const byName = db.prepare('SELECT id, state FROM companies WHERE name_normalized=?');
-    const review = db.prepare(`INSERT INTO identity_reviews(source_dataset, native_id, candidate_company_id, reason, recorded_at)
-      VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`);
+    const byName = db.prepare('SELECT id, incorporation_jurisdiction FROM companies WHERE name_normalized=?');
+    const sameJurisdiction = db.prepare('SELECT id FROM companies WHERE name_normalized=? AND incorporation_jurisdiction=?');
+    const review = db.prepare(`INSERT INTO identity_reviews(source_dataset, native_id, candidate_company_id, reason, recorded_at, detail)
+      VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`);
     const mapping = db.prepare(`INSERT INTO external_ids(company_id, source_dataset, native_id) VALUES (?, ?, ?)
       ON CONFLICT(source_dataset, native_id) DO UPDATE SET company_id=excluded.company_id`);
     const ids = new Map<string, string>();
@@ -265,20 +262,19 @@ export function ingest(db: DatabaseSync, latest: Map<string, Filing>, stats: Sta
       if (id) stats.matchedById++;
       else {
         let noted = false;
-        const note = (candidates: { id: string }[], reason: string) => {
+        const note = (candidates: { id: string }[], reason: string, detail: string | null = null) => {
           if (!candidates.length) return;
           if (!noted) { stats.ambiguous++; noted = true; }
-          for (const candidate of candidates) review.run(SOURCE, cik, candidate.id, reason, fetchedAt);
+          for (const candidate of candidates) review.run(SOURCE, cik, candidate.id, reason, fetchedAt, detail);
         };
         const normalized = normalizeName(filing.name);
-        const named = byName.all(normalized) as { id: string; state: string | null }[];
-        const sameState = filing.state === null ? [] : named.filter(row => row.state === filing.state);
-        if (sameState.length === 1) { id = sameState[0].id; stats.matchedByName++; }
-        else if (sameState.length > 1) note(sameState, 'ambiguous_name_state');
-        else {
-          const unresolved = filing.state === null ? named : named.filter(row => row.state === null);
-          note(unresolved, 'state_unknown');
-        }
+        // Unknown jurisdiction is not a wildcard: it never selects a name match.
+        const named = byName.all(normalized) as { id: string; incorporation_jurisdiction: string | null }[];
+        const same = filing.jurisdiction === null ? [] : sameJurisdiction.all(normalized, filing.jurisdiction) as { id: string }[];
+        if (same.length === 1) { id = same[0].id; stats.matchedByName++; }
+        else if (same.length > 1) note(same, 'ambiguous_jurisdiction', filing.jurisdiction);
+        else if (filing.jurisdiction === null) note(named, 'jurisdiction_unknown', null);
+        else note(named.filter(row => row.incorporation_jurisdiction === null), 'jurisdiction_unknown', filing.jurisdiction);
         if (!id) {
           // The name/year unique key is not permission to merge. Keep the new
           // company and leave the occupied year NULL, then record the candidate.
@@ -286,21 +282,40 @@ export function ingest(db: DatabaseSync, latest: Map<string, Filing>, stats: Sta
           if (foundedYear !== null) {
             const occupied = db.prepare('SELECT id FROM companies WHERE name_normalized=? AND founded_year=?').get(normalized, foundedYear) as { id: string } | undefined;
             if (occupied) {
-              review.run(SOURCE, cik, occupied.id, 'name_year_occupied', fetchedAt);
+              review.run(SOURCE, cik, occupied.id, 'name_year_occupied', fetchedAt, String(foundedYear));
               if (!noted) { stats.ambiguous++; noted = true; }
               foundedYear = null;
             }
           }
           id = randomUUID();
-          db.prepare(`INSERT INTO companies(id, name, name_normalized, founded_year, status, company_scale, source_dataset, state)
-            VALUES (?, ?, ?, ?, 'unknown', 'startup', ?, ?)`).run(id, filing.name, normalized, foundedYear, SOURCE, filing.state);
+          db.prepare(`INSERT INTO companies(id, name, name_normalized, founded_year, status, company_scale, source_dataset, incorporation_jurisdiction, business_address_state)
+            VALUES (?, ?, ?, ?, 'unknown', 'startup', ?, ?, ?)`).run(id, filing.name, normalized, foundedYear, SOURCE, filing.jurisdiction, filing.addressState);
           for (const field of ['id', 'name', 'name_normalized', 'status', 'company_scale', 'source_dataset']) record(id, field);
           if (foundedYear !== null) record(id, 'founded_year');
-          if (filing.state !== null) record(id, 'state');
+          if (filing.jurisdiction !== null) record(id, 'incorporation_jurisdiction');
+          if (filing.addressState !== null) record(id, 'business_address_state');
           created.add(id); stats.companiesCreated++;
         }
       }
       mapping.run(id, SOURCE, cik); ids.set(cik, id);
+    }
+    const preserve = db.prepare('SELECT incorporation_jurisdiction, business_address_state FROM companies WHERE id=?');
+    const geographyUpdated = new Set<string>();
+    for (const [cik, filing] of byCik) {
+      const id = ids.get(cik)!;
+      if (created.has(id)) continue;
+      const current = preserve.get(id) as { incorporation_jurisdiction: string | null; business_address_state: string | null };
+      for (const [field, incoming, reason] of [
+        ['incorporation_jurisdiction', filing.jurisdiction, 'jurisdiction_conflict'],
+        ['business_address_state', filing.addressState, 'address_conflict'],
+      ] as const) {
+        if (incoming === null || current[field] === incoming) continue;
+        if (current[field] !== null) { review.run(SOURCE, cik, id, reason, fetchedAt, incoming); continue; }
+        db.prepare(`UPDATE companies SET ${field}=? WHERE id=?`).run(incoming, id);
+        record(id, field);
+        current[field] = incoming;
+        geographyUpdated.add(id);
+      }
     }
     const totals = new Map<string, { amount: number; numeric: boolean; year: number }>();
     for (const filing of latest.values()) {
@@ -327,7 +342,7 @@ export function ingest(db: DatabaseSync, latest: Map<string, Filing>, stats: Sta
         db.prepare("UPDATE companies SET company_scale='startup' WHERE id=?").run(id);
         record(id, 'company_scale'); changed = true;
       }
-      if (changed && !created.has(id)) stats.companiesUpdated++;
+      if ((changed || geographyUpdated.has(id)) && !created.has(id)) stats.companiesUpdated++;
     }
     db.exec('COMMIT;');
   } catch (error) { db.exec('ROLLBACK;'); throw error; }

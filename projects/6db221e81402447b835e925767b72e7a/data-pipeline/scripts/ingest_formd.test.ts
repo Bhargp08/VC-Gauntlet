@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { normalizeName } from './lib/normalize.ts';
 import { ingestDirectory } from './ingest_yc.ts';
 import { migrate } from './lib/migrate.ts';
-import { collectLatest, discoverQuarters, filingDate, identityState, ingest, newStats, readFilings, readZip, requireUserAgent, secClient, SOURCE, type Filing } from './ingest_formd.ts';
+import { collectLatest, discoverQuarters, filingDate, ingest, newStats, normalizeAddressState, normalizeJurisdiction, readFilings, readZip, requireUserAgent, secClient, SOURCE, type Filing } from './ingest_formd.ts';
 
 function database() {
   const db = new DatabaseSync(':memory:');
@@ -17,7 +17,7 @@ function database() {
   return db;
 }
 function filing(overrides: Partial<Filing> = {}): Filing {
-  return { accession: '0000000001-15-000001', fileNumber: '021-1', date: '2015-01-01', cik: '1', name: 'Acme Inc.', foundedYear: 2014, amount: 10, state: 'CA|DELAWARE', ...overrides };
+  return { accession: '0000000001-15-000001', fileNumber: '021-1', date: '2015-01-01', cik: '1', name: 'Acme Inc.', foundedYear: 2014, amount: 10, jurisdiction: 'DELAWARE', addressState: 'CA', ...overrides };
 }
 function snapshot(db: DatabaseSync) {
   return ['companies', 'external_ids', 'provenance'].map(table => db.prepare(`SELECT * FROM ${table} ORDER BY 1, 2`).all());
@@ -78,9 +78,9 @@ test('TSV joins and all scope exclusions, missing amounts, malformed headers', (
     { amount: 'Indefinite' }, { name: '' }, { fileNumber: '' }, { date: '31-FEB-15' }]), stats);
   assert.equal(stats.filingsRead, 13); assert.equal(stats.filingsInScope, 2);
   assert.equal(Object.values(stats.skipped).reduce((sum, count) => sum + count, 0), 11);
-  assert.equal(result[0].cik, '1'); assert.equal(result[0].state, 'CA|DELAWARE'); assert.equal(result[1].amount, null);
-  assert.equal(identityState('xx', 'DELAWARE'), null); assert.equal(identityState('NY', ''), null);
-  assert.equal(identityState(' ny ', 'New  York'), 'NY|NEW YORK');
+  assert.equal(result[0].cik, '1'); assert.equal(result[0].jurisdiction, 'DELAWARE'); assert.equal(result[0].addressState, 'CA'); assert.equal(result[1].amount, null);
+  assert.equal(normalizeJurisdiction('  Delaware '), 'DELAWARE'); assert.equal(normalizeJurisdiction(''), null);
+  assert.equal(normalizeAddressState('xx'), null); assert.equal(normalizeAddressState(' ny '), 'NY');
   assert.throws(() => readFilings({ ...tables([{}]), OFFERING: 'WRONG\nvalue' }, newStats()), /Missing SEC column/);
 });
 test('amendments across quarters replace running totals, stable rows and provenance on rerun', () => {
@@ -107,8 +107,8 @@ test('amendments across quarters replace running totals, stable rows and provena
 test('external-id priority, exact year match, missing years, and protected per-field source values', () => {
   const db = database();
   try {
-    db.prepare(`INSERT INTO companies(id,name,name_normalized,founded_year,total_funding_usd,last_funding_year,status,status_source,status_checked_at,company_scale,source_dataset,industry,country,state)
-      VALUES ('existing','Acme','acme',2014,99,2020,'operating','yc_directory','2026-01-01','public','kaggle','Software','US','CA|DELAWARE')`).run();
+    db.prepare(`INSERT INTO companies(id,name,name_normalized,founded_year,total_funding_usd,last_funding_year,status,status_source,status_checked_at,company_scale,source_dataset,industry,country,incorporation_jurisdiction,business_address_state)
+      VALUES ('existing','Acme','acme',2014,99,2020,'operating','yc_directory','2026-01-01','public','kaggle','Software','US','DELAWARE','CA')`).run();
     for (const field of ['total_funding_usd', 'last_funding_year']) db.prepare('INSERT INTO provenance VALUES (?, ?, ?, ?)').run('existing', field, 'kaggle', '2026-01-01');
     const before = db.prepare('SELECT * FROM companies').get();
     const latest = new Map<string, Filing>(); collectLatest(latest, [filing()]);
@@ -118,7 +118,7 @@ test('external-id priority, exact year match, missing years, and protected per-f
     const rerun = newStats(); ingest(db, latest, rerun);
     assert.equal(rerun.matchedById, 1); assert.deepEqual(db.prepare('SELECT * FROM companies').get(), before);
     const missing = new Map<string, Filing>();
-    collectLatest(missing, [filing({ cik: '2', fileNumber: '021-2', foundedYear: null, state: null }), filing({ cik: '3', fileNumber: '021-3', foundedYear: null, state: 'NY|NEW YORK' })]);
+    collectLatest(missing, [filing({ cik: '2', fileNumber: '021-2', foundedYear: null, jurisdiction: null }), filing({ cik: '3', fileNumber: '021-3', foundedYear: null, jurisdiction: 'NEW YORK' })]);
     ingest(db, missing, newStats()); assert.equal(db.prepare('SELECT count(*) AS n FROM companies').get()!.n, 3);
     const stable = snapshot(db); ingest(db, missing, newStats()); assert.deepEqual(snapshot(db), stable);
   } finally { db.close(); }
@@ -138,7 +138,7 @@ test('multiple CIKs matching the same canonical company are aggregated together'
 test('null fields are filled independently, unknown scale promoted, nonnumeric latest does not fall back', () => {
   const db = database();
   try {
-    db.exec("INSERT INTO companies(id,name,name_normalized,founded_year,last_funding_year,source_dataset,state) VALUES ('existing','Acme','acme',2014,2020,'kaggle','CA|DELAWARE')");
+    db.exec("INSERT INTO companies(id,name,name_normalized,founded_year,last_funding_year,source_dataset,incorporation_jurisdiction,business_address_state) VALUES ('existing','Acme','acme',2014,2020,'kaggle','DELAWARE','CA')");
     const latest = new Map<string, Filing>(); collectLatest(latest, [filing()]);
     ingest(db, latest, newStats());
     const row = db.prepare('SELECT * FROM companies').get()!;
@@ -200,13 +200,13 @@ test('name plus year is not a merge; name plus the same known state is, and YC s
     assert.equal(blockedDb.prepare('SELECT status_source FROM companies WHERE id=?').get(yc.id)!.status_source, 'yc_directory');
     assert.equal(blockedDb.prepare('SELECT founded_year FROM companies WHERE source_dataset=?').get(SOURCE)!.founded_year, null);
     const reasons = blockedDb.prepare('SELECT reason FROM identity_reviews ORDER BY reason').all().map(row => row.reason);
-    assert.deepEqual(reasons, ['name_year_occupied', 'state_unknown']);
+    assert.deepEqual(reasons, ['jurisdiction_unknown', 'name_year_occupied']);
   } finally { blockedDb.close(); }
   const db = database();
   try {
     ingestDirectory(db, [{ id: 1, name: 'A & B Company', batch: 'Winter 2014', status: 'Active', industry: 'B2B' }], '2026-01-01T00:00:00.000Z', () => {});
     const yc = db.prepare('SELECT * FROM companies').get()!;
-    db.prepare('UPDATE companies SET state=? WHERE id=?').run('CA|DELAWARE', yc.id);
+    db.prepare('UPDATE companies SET incorporation_jurisdiction=? WHERE id=?').run('DELAWARE', yc.id);
     const linked = new Map<string, Filing>();
     collectLatest(linked, [filing({ name: 'A & B L.P.', foundedYear: 1999 })]);
     const stats = newStats(); ingest(db, linked, stats);
@@ -221,7 +221,7 @@ test('name plus year is not a merge; name plus the same known state is, and YC s
 test('ambiguous name plus state is recorded and not merged; rerun stays idempotent', () => {
   const db = database();
   try {
-    db.exec("INSERT INTO companies(id,name,name_normalized,source_dataset,state) VALUES ('a','Acme','acme','yc_directory','CA|DELAWARE'),('b','Acme','acme','wikidata','CA|DELAWARE')");
+    db.exec("INSERT INTO companies(id,name,name_normalized,source_dataset,incorporation_jurisdiction) VALUES ('a','Acme','acme','yc_directory','DELAWARE'),('b','Acme','acme','wikidata','DELAWARE')");
     const latest = new Map<string, Filing>();
     collectLatest(latest, [filing()]);
     const stats = newStats(); ingest(db, latest, stats);
@@ -235,6 +235,91 @@ test('ambiguous name plus state is recorded and not merged; rerun stays idempote
   } finally { db.close(); }
 });
 
+test('same jurisdiction matches across different addresses and keeps the stored address', () => {
+  const db = database();
+  try {
+    db.exec("INSERT INTO companies(id,name,name_normalized,source_dataset,incorporation_jurisdiction,business_address_state) VALUES ('existing','Acme','acme','yc_directory','DELAWARE','NY')");
+    db.prepare('INSERT INTO provenance VALUES (?, ?, ?, ?)').run('existing', 'business_address_state', 'yc_directory', '2026-01-01');
+    const latest = new Map<string, Filing>();
+    collectLatest(latest, [filing({ addressState: 'CA' })]);
+    const stats = newStats(); ingest(db, latest, stats);
+    assert.equal(stats.matchedByName, 1); assert.equal(stats.companiesCreated, 0);
+    assert.equal(db.prepare('SELECT business_address_state FROM companies').get()!.business_address_state, 'NY');
+    assert.equal(db.prepare("SELECT detail FROM identity_reviews WHERE reason='address_conflict'").get()!.detail, 'CA');
+    assert.equal(db.prepare("SELECT source_dataset FROM provenance WHERE field='business_address_state'").get()!.source_dataset, 'yc_directory');
+    const again = newStats(); ingest(db, latest, again);
+    assert.equal(again.matchedById, 1); assert.equal(db.prepare('SELECT COUNT(*) AS n FROM companies').get()!.n, 1);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM identity_reviews').get()!.n, 1);
+  } finally { db.close(); }
+});
+
+test('same address and different incorporation jurisdictions stay separate companies', () => {
+  const db = database();
+  try {
+    db.exec("INSERT INTO companies(id,name,name_normalized,source_dataset,incorporation_jurisdiction,business_address_state) VALUES ('existing','Acme','acme','yc_directory','DELAWARE','CA')");
+    const latest = new Map<string, Filing>();
+    collectLatest(latest, [filing({ jurisdiction: 'NEVADA', addressState: 'CA' })]);
+    const stats = newStats(); ingest(db, latest, stats);
+    assert.equal(stats.matchedByName, 0); assert.equal(stats.companiesCreated, 1); assert.equal(stats.ambiguous, 0);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM companies').get()!.n, 2);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM identity_reviews').get()!.n, 0);
+  } finally { db.close(); }
+});
+
+test('unknown jurisdiction is not a wildcard, and a repeat filing does not add a company', () => {
+  const db = database();
+  try {
+    db.exec("INSERT INTO companies(id,name,name_normalized,source_dataset,incorporation_jurisdiction) VALUES ('existing','Acme','acme','yc_directory','DELAWARE')");
+    const latest = new Map<string, Filing>();
+    collectLatest(latest, [filing({ jurisdiction: null })]);
+    const stats = newStats(); ingest(db, latest, stats);
+    assert.equal(stats.matchedByName, 0); assert.equal(stats.companiesCreated, 1); assert.equal(stats.ambiguous, 1);
+    assert.equal(db.prepare("SELECT reason FROM identity_reviews").get()!.reason, 'jurisdiction_unknown');
+    assert.equal(db.prepare('SELECT incorporation_jurisdiction FROM companies WHERE id=?').get('existing')!.incorporation_jurisdiction, 'DELAWARE');
+    const again = newStats(); ingest(db, latest, again);
+    assert.equal(again.matchedById, 1); assert.equal(again.companiesCreated, 0);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM companies').get()!.n, 2);
+  } finally { db.close(); }
+});
+
+test('NULL founded year after a name/year collision does not grow a duplicate on rerun or a second CIK', () => {
+  const db = database();
+  try {
+    db.exec("INSERT INTO companies(id,name,name_normalized,founded_year,source_dataset) VALUES ('yc','Acme','acme',2014,'yc_directory')");
+    const latest = new Map<string, Filing>();
+    collectLatest(latest, [filing({ foundedYear: 2014, jurisdiction: 'DELAWARE' })]);
+    const stats = newStats(); ingest(db, latest, stats);
+    assert.equal(stats.companiesCreated, 1);
+    assert.equal(db.prepare('SELECT founded_year FROM companies WHERE source_dataset=?').get(SOURCE)!.founded_year, null);
+    const rerun = newStats(); ingest(db, latest, rerun);
+    assert.equal(rerun.matchedById, 1); assert.equal(rerun.companiesCreated, 0);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM companies').get()!.n, 2);
+    const second = new Map<string, Filing>();
+    collectLatest(second, [filing({ cik: '2', fileNumber: '021-2', foundedYear: null, jurisdiction: 'DELAWARE' })]);
+    const linked = newStats(); ingest(db, second, linked);
+    assert.equal(linked.matchedByName, 1); assert.equal(linked.companiesCreated, 0);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM companies').get()!.n, 2);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM external_ids').get()!.n, 2);
+  } finally { db.close(); }
+});
+
+test('a conflicting incorporation jurisdiction on a CIK match is kept and recorded', () => {
+  const db = database();
+  try {
+    db.exec("INSERT INTO companies(id,name,name_normalized,source_dataset,incorporation_jurisdiction) VALUES ('existing','Acme','acme','yc_directory','DELAWARE')");
+    db.exec("INSERT INTO external_ids VALUES ('existing','sec_edgar_formd','1')");
+    db.prepare('INSERT INTO provenance VALUES (?, ?, ?, ?)').run('existing', 'incorporation_jurisdiction', 'yc_directory', '2026-01-01');
+    const latest = new Map<string, Filing>();
+    collectLatest(latest, [filing({ jurisdiction: 'NEVADA' })]);
+    ingest(db, latest, newStats());
+    assert.equal(db.prepare('SELECT incorporation_jurisdiction FROM companies').get()!.incorporation_jurisdiction, 'DELAWARE');
+    assert.equal(db.prepare("SELECT detail FROM identity_reviews WHERE reason='jurisdiction_conflict'").get()!.detail, 'NEVADA');
+    const again = newStats(); ingest(db, latest, again);
+    assert.equal(again.companiesCreated, 0);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM identity_reviews').get()!.n, 1);
+  } finally { db.close(); }
+});
+
 test('migration adds state and review storage without changing existing ids', () => {
   const db = new DatabaseSync(':memory:');
   db.exec(`CREATE TABLE companies (
@@ -242,10 +327,16 @@ test('migration adds state and review storage without changing existing ids', ()
     status TEXT NOT NULL DEFAULT 'unknown', company_scale TEXT NOT NULL DEFAULT 'unknown', source_dataset TEXT NOT NULL
   )`);
   db.exec("INSERT INTO companies(id,name,name_normalized,founded_year,source_dataset) VALUES ('keep','Acme','acme',2014,'yc_directory')");
+  db.exec(`CREATE TABLE identity_reviews (
+    source_dataset TEXT NOT NULL, native_id TEXT NOT NULL, candidate_company_id TEXT NOT NULL,
+    reason TEXT NOT NULL, recorded_at TEXT NOT NULL,
+    PRIMARY KEY (source_dataset, native_id, candidate_company_id, reason)
+  )`);
   migrate(db); migrate(db);
-  const row = db.prepare('SELECT id, founded_year, state FROM companies').get()!;
-  assert.equal(row.id, 'keep'); assert.equal(row.founded_year, 2014); assert.equal(row.state, null);
-  assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='identity_reviews'").get()!.name, 'identity_reviews');
+  const row = db.prepare('SELECT id, founded_year, incorporation_jurisdiction, business_address_state FROM companies').get()!;
+  assert.equal(row.id, 'keep'); assert.equal(row.founded_year, 2014);
+  assert.equal(row.incorporation_jurisdiction, null); assert.equal(row.business_address_state, null);
+  assert.equal(db.prepare("SELECT name FROM pragma_table_info('identity_reviews') WHERE name='detail'").get()!.name, 'detail');
   db.close();
 });
 
