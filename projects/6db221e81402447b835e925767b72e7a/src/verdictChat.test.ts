@@ -104,6 +104,54 @@ describe("Chair verdict chat", () => {
     ]) expect(parseChairChatReply(run, raw, { question: "Why pivot?" }).ok).toBe(false);
   });
 
+  it("normalises lone citation strings and boolean flags, and accepts close paraphrases", () => {
+    const run = completedRun();
+    const coerced = parseChairChatReply(
+      run,
+      answer({
+        sourceMessageIds: "customer-rebuttal" as unknown as string[],
+        sourceArguments: "Payment evidence is still missing." as unknown as string[],
+        notAssessed: "false" as unknown as boolean,
+        newEvidence: "false" as unknown as boolean,
+      }),
+      { question: "Why pivot?" },
+    );
+    expect(coerced.ok, JSON.stringify(coerced)).toBe(true);
+    if (coerced.ok) {
+      expect(coerced.reply.fields.sourceMessageIds).toEqual(["customer-rebuttal"]);
+      expect(coerced.reply.fields.sourceArguments).toEqual(["Payment evidence is still missing."]);
+      expect(coerced.reply.fields.notAssessed).toBe(false);
+    }
+
+    const paraphrase = parseChairChatReply(
+      run,
+      answer({ sourceArguments: ["payment evidence is still missing"] }),
+      { question: "Why pivot?" },
+    );
+    expect(paraphrase.ok, JSON.stringify(paraphrase)).toBe(true);
+
+    const mismatched = parseChairChatReply(
+      run,
+      answer({ sourceMessageIds: ["customer-rebuttal", "engineer-rebuttal"], sourceArguments: ["Payment evidence is still missing."] }),
+      { question: "Why pivot?" },
+    );
+    expect(mismatched.ok).toBe(false);
+    if (!mismatched.ok) expect(mismatched.error.message).toMatch(/pair argument excerpts/i);
+  });
+
+  it("repairs one invalid Chair chat response before failing", async () => {
+    const run = completedRun();
+    const complete = vi.fn(async () => {
+      if (complete.mock.calls.length === 1) {
+        return answer({ sourceMessageIds: ["customer-rebuttal", "vc-rebuttal"], sourceArguments: ["Payment evidence is still missing."] });
+      }
+      return answer();
+    });
+    const result = await runChairChatTurn(run, { question: "Why pivot?" }, { complete });
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    expect(complete).toHaveBeenCalledTimes(2);
+  });
+
   it("labels unassessed questions with an actionable test and separates the Chair's own view", () => {
     const run = completedRun();
     const raw = answer({ sourceMessageIds: [], sourceArguments: [], notAssessed: true, validationTest: "Pilot with ten hospital administrators and measure prepaid conversions.", ownView: "Hospitals may need a longer procurement test." });
