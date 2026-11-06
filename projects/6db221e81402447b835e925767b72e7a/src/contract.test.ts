@@ -89,6 +89,68 @@ describe("shared envelope", () => {
     expect(cited.ok).toBe(false);
   });
 
+  it("normalises rebuttal changed/changeReason shape slips without inventing a decision", () => {
+    const base = {
+      summary: "The buyer still will not switch.",
+      rationale: "Switching cost outweighs the call-booking gain.",
+      assumptions: [{ statement: "Payment intent is untested.", grounding: "assumption" }],
+      risks: ["The buyer may not switch."],
+      positionLabel: "skeptical",
+      fields: { adoptionScore: 42 },
+      changed: true,
+      changeReason: "The challenge confirmed switching friction.",
+    };
+
+    const asStrings = parseContribution(
+      "customer",
+      "rebuttal",
+      JSON.stringify({ ...base, changed: "true", changeReason: "The challenge confirmed switching friction." }),
+    );
+    expect(asStrings.ok, JSON.stringify(asStrings)).toBe(true);
+    if (asStrings.ok) expect(asStrings.value.changed).toBe(true);
+
+    const held = parseContribution(
+      "customer",
+      "rebuttal",
+      JSON.stringify({ ...base, changed: "FALSE" }),
+    );
+    expect(held.ok, JSON.stringify(held)).toBe(true);
+    if (held.ok) expect(held.value.changed).toBe(false);
+
+    const nested = {
+      ...base,
+      fields: {
+        adoptionScore: 42,
+        changed: false,
+        changeReason: "The opening recommendation still holds.",
+      },
+    };
+    delete (nested as { changed?: unknown }).changed;
+    delete (nested as { changeReason?: unknown }).changeReason;
+    const fromFields = parseContribution("customer", "rebuttal", JSON.stringify(nested));
+    expect(fromFields.ok, JSON.stringify(fromFields)).toBe(true);
+    if (fromFields.ok) {
+      expect(fromFields.value.changed).toBe(false);
+      expect(fromFields.value.changeReason).toBe("The opening recommendation still holds.");
+    }
+
+    const missing = { ...base };
+    delete (missing as { changed?: unknown }).changed;
+    const rejected = parseContribution("customer", "rebuttal", JSON.stringify(missing));
+    expect(rejected.ok).toBe(false);
+    if (!rejected.ok) expect(rejected.error.message).toMatch(/must state whether the recommendation changed/i);
+
+    expect(parseContribution("customer", "rebuttal", JSON.stringify({ ...base, changed: "yes" })).ok).toBe(false);
+    expect(parseContribution("customer", "rebuttal", JSON.stringify({ ...base, changed: 1 })).ok).toBe(false);
+    expect(
+      parseContribution(
+        "customer",
+        "rebuttal",
+        JSON.stringify({ ...base, changeReason: "" }),
+      ).ok,
+    ).toBe(false);
+  });
+
   it("requires a pivot direction only on a Chair pivot", () => {
     const base = {
       summary: "The committee should not fund the current wedge.",

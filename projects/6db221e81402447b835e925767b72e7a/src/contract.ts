@@ -263,6 +263,32 @@ function requiredString(record: Record<string, unknown>, key: string): string | 
   return value.trim();
 }
 
+/**
+ * Recovers a rebuttal's changed flag from the shapes the model actually produces:
+ * a real JSON boolean, the strings "true"/"false", or the same value nested under
+ * fields. Does not invent a decision from scores or prose.
+ */
+function readChangedFlag(record: Record<string, unknown>, fields: RoleFields): boolean | null {
+  const candidates: unknown[] = [record.changed];
+  if (!("changed" in record) && "changed" in fields) candidates.push(fields.changed);
+  for (const value of candidates) {
+    if (typeof value === "boolean") return value;
+    if (typeof value === "string") {
+      const normalized = value.trim().toLowerCase();
+      if (normalized === "true") return true;
+      if (normalized === "false") return false;
+    }
+  }
+  return null;
+}
+
+function readChangeReason(record: Record<string, unknown>, fields: RoleFields): string | null {
+  const top = requiredString(record, "changeReason");
+  if (top) return top;
+  const nested = fields.changeReason;
+  return typeof nested === "string" && nested.trim() ? nested.trim() : null;
+}
+
 function stringList(value: unknown): string[] | null {
   if (!Array.isArray(value) || value.length === 0) return null;
   const items = value.map((item) => (typeof item === "string" ? item.trim() : ""));
@@ -541,11 +567,11 @@ export function parseContribution(
   let changed: boolean | null = null;
   let changeReason: string | null = null;
   if (stage === "rebuttal") {
-    if (typeof record.changed !== "boolean") {
+    changed = readChangedFlag(record, fields);
+    if (changed == null) {
       return invalid("A rebuttal must state whether the recommendation changed.");
     }
-    changed = record.changed;
-    changeReason = requiredString(record, "changeReason");
+    changeReason = readChangeReason(record, fields);
     if (!changeReason) {
       return invalid("A rebuttal must explain why the recommendation changed or held.");
     }
