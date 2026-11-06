@@ -1,5 +1,6 @@
 import type { IdeaBrief } from "./brief";
 import {
+  FLAW_TYPES,
   SPECIALIST_ROLES,
   SPECIALIST_SCORE_SPECS,
   getPrimaryScore,
@@ -31,12 +32,12 @@ Return JSON with summary, rationale, assumptions, risks, positionLabel, and fiel
 
 Review every specialist with equal scrutiny, regardless of catalog order. Question unsupported feasibility, dependencies, integration, operational risk and delivery estimates as carefully as market reach, payment and incumbent attacks. Do not prefer early sources or fill the review only with commercial claims.
 
-fields.challengeStatus, challengeTarget, challengeSource, challengeClaim, challengeAnchor, challengeWhy, challengeMust, and challengeUnavailable are arrays of exactly four strings. Slots are permanently assigned in this order: vc, customer, competitor, engineer. challengeTarget must be ["vc", "customer", "competitor", "engineer"] even for unavailable slots. Review each role once; never replace its slot with a second challenge to another role.
-- substantive: challengeStatus "substantive"; challengeTarget is vc, customer, competitor, or engineer; challengeSource is that assessment's id; challengeAnchor is a verbatim fragment of at least 8 characters from that assessment; challengeClaim contains that anchor; challengeWhy and challengeMust are specific; challengeUnavailable is "unavailable".
-- unavailable: challengeStatus "unavailable"; keep challengeTarget as the assigned role; challengeSource, challengeClaim, challengeAnchor, challengeWhy and challengeMust are "unavailable"; challengeUnavailable explains specifically why that role has no supportable challenge or its assessment is missing. Do not invent a claim to fill the slot.
+fields.challengeStatus, challengeTarget, challengeSource, challengeClaim, challengeAnchor, challengeWhy, challengeMust, challengeUnavailable, challengeFlawType, and challengeSupportsScore are arrays of exactly four strings. Slots are permanently assigned in this order: vc, customer, competitor, engineer. challengeTarget must be ["vc", "customer", "competitor", "engineer"] even for unavailable slots. Review each role once; never replace its slot with a second challenge to another role.
+- substantive: challengeStatus "substantive"; challengeTarget is vc, customer, competitor, or engineer; challengeSource is that assessment's id; challengeAnchor is a verbatim fragment of at least 8 characters from that assessment; challengeClaim contains that anchor; challengeWhy and challengeMust are specific; challengeUnavailable is "unavailable". challengeFlawType classifies why the claim is weak as exactly one of unsupported_load_bearing_claim, verified_contradiction, mislabeled_evidence, or tripwire. challengeSupportsScore is the string "true" when the challenged claim is load-bearing for that agent's own stated position and score, or "false" when the agent itself already treated the claim cautiously or held it against its own position. Code, never you, converts a verified flawType into points from a fixed table; do not state a point value or a replacement score.
+- unavailable: challengeStatus "unavailable"; keep challengeTarget as the assigned role; challengeSource, challengeClaim, challengeAnchor, challengeWhy, challengeMust, challengeFlawType and challengeSupportsScore are "unavailable"; challengeUnavailable explains specifically why that role has no supportable challenge or its assessment is missing. Do not invent a claim to fill the slot.
 
 fields.contradictionStatus is "present" or "none".
-- present: contradictionAgents, contradictionSources, and contradictionAnchors each have two entries. The anchors must actually oppose (for example huge market versus will not pay, or easy to build versus incumbents can copy). contradictionExplanation names the disagreement. If the two claims differ in emphasis, scope, or which part of the market they describe rather than directly conflicting about the same fact, use none: a difference of opinion is not a contradiction.
+- present: contradictionAgents, contradictionSources, and contradictionAnchors each have two entries. The anchors must actually oppose (for example huge market versus will not pay, or easy to build versus incumbents can copy). contradictionExplanation names the disagreement. If the two claims differ in emphasis, scope, or which part of the market they describe rather than directly conflicting about the same fact, use none: a difference of opinion is not a contradiction. Also set contradictionTarget to whichever of the two named agents' claim the contradiction falsifies, and contradictionSupportsScore to boolean true when that falsified claim was load-bearing for that agent's own position and score, boolean false otherwise. Code alone decides whether the contradiction is confirmed and priced; you only classify it, and never state a point value.
 - none: those arrays are empty and contradictionExplanation explicitly says there is no contradiction.
 
 fields.unansweredQuestion states, in one declarative sentence, the most important unresolved issue. Never phrase it as a question.
@@ -104,6 +105,10 @@ interface ChallengeSlot {
   why: string;
   must: string;
   reason: string;
+  /** A FlawType value for a substantive slot, "unavailable" for an unavailable one. */
+  flawType: string;
+  /** "true" or "false" for a substantive slot, "unavailable" for an unavailable one. */
+  supportsScore: string;
 }
 
 interface Normalized {
@@ -120,6 +125,13 @@ interface Normalized {
   assumptions: unknown;
   risks: string[];
   revisionWarranted: boolean;
+  /** The pair agent whose claim the contradiction falsifies, or "unavailable" when none was priceable. */
+  contradictionTarget: string;
+  /** That target's own anchor, or "unavailable" when none was priceable. */
+  contradictionAnchor: string;
+  contradictionSupportsScore: boolean;
+  /** True only when the contradiction verified and passed opposes(): the only case the ledger prices. */
+  contradictionPriceable: boolean;
 }
 
 function invalid(message: string): RedTeamResult {
@@ -392,7 +404,12 @@ function normalize(request: RedTeamRequest, parsed: unknown): RedTeamResult | { 
   const why = stringList(fields.challengeWhy, SPECIALIST_ROLES.length);
   const must = stringList(fields.challengeMust, SPECIALIST_ROLES.length);
   const unavailable = stringList(fields.challengeUnavailable, SPECIALIST_ROLES.length);
-  if (!status || !target || !source || !claim || !anchor || !why || !must || !unavailable) {
+  const flawType = stringList(fields.challengeFlawType, SPECIALIST_ROLES.length);
+  const slotSupportsScore = stringList(fields.challengeSupportsScore, SPECIALIST_ROLES.length);
+  if (
+    !status || !target || !source || !claim || !anchor || !why || !must || !unavailable ||
+    !flawType || !slotSupportsScore
+  ) {
     return invalid("Red Team must return four role-specific challenge slots.");
   }
 
@@ -410,6 +427,9 @@ function normalize(request: RedTeamRequest, parsed: unknown): RedTeamResult | { 
       if ([source[i], claim[i], anchor[i], why[i], must[i]].some((value) => value !== "unavailable")) {
         return invalid("An unavailable slot cannot contain a fabricated source or claim.");
       }
+      if (flawType[i] !== "unavailable" || slotSupportsScore[i] !== "unavailable") {
+        return invalid("An unavailable challenge slot cannot classify a flaw or score support.");
+      }
       challenges.push({
         status: "unavailable",
         target: assigned,
@@ -419,6 +439,8 @@ function normalize(request: RedTeamRequest, parsed: unknown): RedTeamResult | { 
         why: "unavailable",
         must: "unavailable",
         reason: unavailable[i],
+        flawType: "unavailable",
+        supportsScore: "unavailable",
       });
       continue;
     }
@@ -437,6 +459,13 @@ function normalize(request: RedTeamRequest, parsed: unknown): RedTeamResult | { 
     if (ignoresDefense(defense, why[i])) {
       return invalid("A challenge cannot deny founder defense that was supplied.");
     }
+    if (!(FLAW_TYPES as readonly string[]).includes(flawType[i])) {
+      return invalid("Each substantive challenge must classify its flaw as one of the fixed flaw types.");
+    }
+    const normalizedSupports = slotSupportsScore[i].toLowerCase();
+    if (normalizedSupports !== "true" && normalizedSupports !== "false") {
+      return invalid("challengeSupportsScore must be true or false.");
+    }
     challenges.push({
       status: "substantive",
       target: role,
@@ -446,15 +475,20 @@ function normalize(request: RedTeamRequest, parsed: unknown): RedTeamResult | { 
       why: why[i],
       must: must[i],
       reason: "",
+      flawType: flawType[i],
+      supportsScore: normalizedSupports,
     });
   }
 
-  // The contradiction block is narrative only: the four challenge slots already carry the
-  // attributed claims, and no score, position, or verdict depends on this field. Only invented
-  // attribution fails the stage here: a source id that was never supplied, one agent named
-  // twice, or two agents whose assessments are the same claim. Casing, phrasing, and leftover
-  // slot arrays are normalised instead, because a formatting slip in this one field used to
-  // block the whole Red Team turn.
+  // Overturns the formerly narrative-only treatment of this block (Bharg, 2026-11-06): a
+  // contradiction that verifies against the supplied assessments AND passes the opposes()
+  // vocabulary check now prices a ledger deduction against contradictionTarget, classified
+  // verified_contradiction. Attribution is still guarded exactly as before — a source id that
+  // was never supplied, one agent named twice, or two agents whose assessments are the same
+  // claim all still fail the stage outright — and casing, phrasing, and leftover slot arrays
+  // are still normalised rather than rejected. What changed is that the "disagree" branch below
+  // (verified anchors that pass opposes()) is now also the only branch that prices anything;
+  // the "different positions" and unverified branches remain narrative, exactly as before.
   const contradictionStatus =
     typeof fields.contradictionStatus === "string" ? fields.contradictionStatus.trim().toLowerCase() : "";
   const agents = stringList(fields.contradictionAgents) ?? [];
@@ -463,6 +497,10 @@ function normalize(request: RedTeamRequest, parsed: unknown): RedTeamResult | { 
   const explanation =
     typeof fields.contradictionExplanation === "string" ? fields.contradictionExplanation.trim() : "";
   let contradiction = "";
+  let contradictionTarget = "unavailable";
+  let contradictionAnchor = "unavailable";
+  let contradictionSupportsScore = false;
+  let contradictionPriceable = false;
   if (
     contradictionStatus === "present" &&
     explanation &&
@@ -489,14 +527,31 @@ function normalize(request: RedTeamRequest, parsed: unknown): RedTeamResult | { 
     // An anchor that cannot be traced back to the cited assessment is dropped rather than
     // reproduced: the disagreement is still recorded, but no unverified quote is published.
     const verified = pair.every((item) => hasAnchor(blob(item.cited!), item.anchor));
+    if (verified) {
+      // A verified contradiction must name which pair member it falsifies and whether that
+      // claim actually supported the agent's own score, same as a challenge slot.
+      const targetRole = roleFrom(
+        typeof fields.contradictionTarget === "string" ? fields.contradictionTarget : "",
+      );
+      if (!targetRole || (targetRole !== first.role && targetRole !== second.role)) {
+        return invalid("A contradiction's target must name one of the two disputing agents.");
+      }
+      if (typeof fields.contradictionSupportsScore !== "boolean") {
+        return invalid("contradictionSupportsScore must be boolean.");
+      }
+      contradictionTarget = targetRole;
+      contradictionAnchor = targetRole === first.role ? first.anchor : second.anchor;
+      contradictionSupportsScore = fields.contradictionSupportsScore;
+    }
     if (!verified) {
       contradiction = `${firstLabel} and ${secondLabel} were reported as disagreeing. ${explanation} The quoted anchors could not be verified against the supplied assessments, so this record does not reproduce them.`;
     } else if (opposes(first.anchor, second.anchor)) {
       contradiction = `${firstLabel} and ${secondLabel} disagree. ${firstLabel} claims "${first.anchor}" while ${secondLabel} claims "${second.anchor}". ${explanation}`;
+      contradictionPriceable = true;
     } else {
       // A claimed contradiction the vocabulary cannot confirm is recorded as a difference in
       // position: both anchors are verified quotes from two distinct supplied agents, so nothing
-      // is invented either way.
+      // is invented either way, and nothing is priced either way.
       contradiction = `${firstLabel} claims "${first.anchor}" while ${secondLabel} claims "${second.anchor}". These are recorded as different positions rather than a direct contradiction. ${explanation}`;
     }
   } else if (contradictionStatus === "present") {
@@ -567,6 +622,10 @@ function normalize(request: RedTeamRequest, parsed: unknown): RedTeamResult | { 
       assumptions: record.assumptions,
       risks,
       revisionWarranted: fields.revisionWarranted,
+      contradictionTarget,
+      contradictionAnchor,
+      contradictionSupportsScore,
+      contradictionPriceable,
     },
   };
 }
@@ -595,8 +654,14 @@ function rewrite(review: Normalized): { raw: string; presentation: string } {
       challengeWhy: slot((challenge) => challenge.why),
       challengeMust: slot((challenge) => challenge.must),
       challengeUnavailable: slot((challenge) => challenge.reason || "unavailable"),
+      challengeFlawType: slot((challenge) => challenge.flawType),
+      challengeSupportsScore: slot((challenge) => challenge.supportsScore),
       revisionWarranted: review.revisionWarranted,
       contradiction: review.contradiction,
+      contradictionTarget: review.contradictionTarget,
+      contradictionAnchor: review.contradictionAnchor,
+      contradictionSupportsScore: review.contradictionSupportsScore,
+      contradictionPriceable: review.contradictionPriceable,
       unansweredQuestion: review.question,
       revision: review.revision,
     },

@@ -1,3 +1,5 @@
+import { isNearIdentical } from "./textMatch";
+
 export const SCHEMA_VERSION = 1 as const;
 
 export const ROLE_IDS = [
@@ -26,6 +28,56 @@ export const SPECIALIST_SCORE_SPECS = {
   customer: { field: "adoptionScore", max: 100 },
   engineer: { field: "feasibilityScore", max: 100 },
 } as const;
+
+export const FLAW_TYPES = [
+  "unsupported_load_bearing_claim",
+  "verified_contradiction",
+  "mislabeled_evidence",
+  "tripwire",
+] as const;
+
+export type FlawType = (typeof FLAW_TYPES)[number];
+
+/**
+ * Points per flaw type, from the Agent Specs v2 design document (not otherwise present in
+ * this repo — see the Step 0 audit on Track E). The model classifies a flaw; it never
+ * proposes a point value. Introduced by Track E as a single named constant.
+ */
+export const FLAW_POINTS: Record<FlawType, number> = {
+  unsupported_load_bearing_claim: 15,
+  verified_contradiction: 20,
+  mislabeled_evidence: 25,
+  tripwire: 10,
+};
+
+/** Cumulative cap on deductions priced against one agent in one run. */
+export const LEDGER_CAP = 40;
+
+export type LedgerSource = "challenge" | "contradiction";
+
+/** One code-priced deduction against a specialist's score, computed from a verified Red Team flaw. */
+export interface LedgerEntry {
+  id: string;
+  targetRole: SpecialistRole;
+  flawType: FlawType;
+  anchor: string;
+  points: number;
+  supportsScore: boolean;
+  source: LedgerSource;
+}
+
+export const RESOLUTION_TYPES = ["corrected_claim", "evidence_upgrade", "conceded_rescore"] as const;
+export type ResolutionType = (typeof RESOLUTION_TYPES)[number];
+
+/** A specialist's rebuttal-time attempt to recover one ledger entry's points. */
+export interface LedgerResolution {
+  entryId: string;
+  type: ResolutionType;
+  correctedClaim?: string;
+  relabeledGrounding?: "assumption" | "unknown";
+  evidenceNote?: string;
+  claimWithdrawn?: boolean;
+}
 
 export const CONTRIBUTION_STAGES = [
   "assessment",
@@ -114,6 +166,8 @@ export interface RoleEnvelope {
   decision: ChairDecision | null;
   vc: VcScorecard | null;
   competitor: CompetitorScorecard | null;
+  /** Rebuttal-time ledger-entry recovery attempts. Optional so existing fixtures built without it still typecheck. */
+  ledgerResolutions?: LedgerResolution[];
 }
 
 /** The opening position and primary score to compare a rebuttal against, when deriving an omitted changed flag. */
@@ -317,6 +371,158 @@ function deriveChangedFlag(
   const scoreDiffers =
     opening.score !== null && revisedScore !== null && opening.score !== revisedScore;
   return positionDiffers || scoreDiffers;
+}
+
+function specialistRoleFrom(value: string): SpecialistRole | null {
+  const key = value.trim().toLowerCase();
+  return (SPECIALIST_ROLES as readonly string[]).includes(key) ? (key as SpecialistRole) : null;
+}
+
+/**
+ * Computes this run's deduction ledger from the Red Team's stored challenge envelope alone:
+ * one entry per substantive, flaw-classified slot, plus a contradiction entry when the
+ * contradiction block verified and was priced (fields.contradictionPriceable). A slot that
+ * came back unavailable, or whose flaw classification didn't verify, produces no entry.
+ * supportsScore false still produces an entry, priced at zero, so the record is visible even
+ * when it carries no deduction. The model never supplies a point value; points come only
+ * from FLAW_POINTS.
+ */
+export function computeLedgerEntries(envelope: RoleEnvelope | null | undefined): LedgerEntry[] {
+  if (!envelope || envelope.role !== "red_team" || envelope.stage !== "challenge") return [];
+  const fields = envelope.fields;
+  const status = Array.isArray(fields.challengeStatus) ? fields.challengeStatus : [];
+  const target = Array.isArray(fields.challengeTarget) ? fields.challengeTarget : [];
+  const anchor = Array.isArray(fields.challengeAnchor) ? fields.challengeAnchor : [];
+  const flawTypeList = Array.isArray(fields.challengeFlawType) ? fields.challengeFlawType : [];
+  const supportsList = Array.isArray(fields.challengeSupportsScore) ? fields.challengeSupportsScore : [];
+  const entries: LedgerEntry[] = [];
+  for (let i = 0; i < SPECIALIST_ROLES.length; i += 1) {
+    if (status[i] !== "substantive") continue;
+    const role = specialistRoleFrom(String(target[i] ?? ""));
+    const flaw = String(flawTypeList[i] ?? "");
+    if (!role || !(FLAW_TYPES as readonly string[]).includes(flaw)) continue;
+    const supportsScore = String(supportsList[i] ?? "").toLowerCase() === "true";
+    const flawType = flaw as FlawType;
+    entries.push({
+      id: `${role}:challenge`,
+      targetRole: role,
+      flawType,
+      anchor: String(anchor[i] ?? ""),
+      points: supportsScore ? FLAW_POINTS[flawType] : 0,
+      supportsScore,
+      source: "challenge",
+    });
+  }
+  if (fields.contradictionPriceable === true) {
+    const role = specialistRoleFrom(
+      typeof fields.contradictionTarget === "string" ? fields.contradictionTarget : "",
+    );
+    const contradictionAnchor =
+      typeof fields.contradictionAnchor === "string" ? fields.contradictionAnchor : "";
+    if (role && contradictionAnchor) {
+      // No double pricing: a challenge slot already priced against this same role with a
+      // substantially overlapping anchor means the contradiction is the same flaw, not a
+      // second one.
+      const alreadyPriced = entries.some(
+        (entry) => entry.targetRole === role && isNearIdentical(entry.anchor, contradictionAnchor),
+      );
+      if (!alreadyPriced) {
+        const supportsScore = fields.contradictionSupportsScore === true;
+        entries.push({
+          id: `${role}:contradiction`,
+          targetRole: role,
+          flawType: "verified_contradiction",
+          anchor: contradictionAnchor,
+          points: supportsScore ? FLAW_POINTS.verified_contradiction : 0,
+          supportsScore,
+          source: "contradiction",
+        });
+      }
+    }
+  }
+  return entries;
+}
+
+/** Sum of an agent's ledger points, capped at LEDGER_CAP. */
+export function ledgerDeductionTotal(entries: readonly LedgerEntry[]): number {
+  return Math.min(entries.reduce((total, entry) => total + entry.points, 0), LEDGER_CAP);
+}
+
+/** opening minus the given entries' (capped) deduction total, clamped to the 0-100 scale. */
+export function boundedScore(opening: number | null, entries: readonly LedgerEntry[]): number | null {
+  if (opening === null) return null;
+  return Math.max(0, Math.min(100, opening - ledgerDeductionTotal(entries)));
+}
+
+/**
+ * Whether a resolution structurally satisfies its own type's requirement. This is the only
+ * thing that earns a ledger entry its points back — a resolution of the right shape restores
+ * them in full, anything else restores none.
+ */
+export function isResolutionStructurallyValid(resolution: LedgerResolution): boolean {
+  if (resolution.type === "corrected_claim") {
+    return typeof resolution.correctedClaim === "string" && resolution.correctedClaim.trim().length > 0;
+  }
+  if (resolution.type === "evidence_upgrade") {
+    if (resolution.relabeledGrounding === "assumption" || resolution.relabeledGrounding === "unknown") {
+      return true;
+    }
+    return typeof resolution.evidenceNote === "string" && resolution.evidenceNote.trim().length > 0;
+  }
+  if (resolution.type === "conceded_rescore") {
+    return resolution.claimWithdrawn === true;
+  }
+  return false;
+}
+
+/** Matches each supplied resolution to the entry it names, one resolution per entry (first wins). */
+export function matchResolutions(
+  entries: readonly LedgerEntry[],
+  resolutions: readonly LedgerResolution[],
+): Map<string, { resolution: LedgerResolution; recovered: boolean }> {
+  const matched = new Map<string, { resolution: LedgerResolution; recovered: boolean }>();
+  const entryIds = new Set(entries.map((entry) => entry.id));
+  for (const resolution of resolutions) {
+    if (!entryIds.has(resolution.entryId) || matched.has(resolution.entryId)) continue;
+    matched.set(resolution.entryId, { resolution, recovered: isResolutionStructurallyValid(resolution) });
+  }
+  return matched;
+}
+
+/** Human-readable ledger block for a specialist's rebuttal prompt; empty when it has no entries. */
+export function ledgerAppendixFor(entries: readonly LedgerEntry[]): string {
+  if (entries.length === 0) return "";
+  const lines = [
+    "RED TEAM DEDUCTION LEDGER",
+    'Code, not you, priced these flaws from a fixed table. Resolve each by id in a top-level ledgerResolutions array: [{ entryId, type }]. type is "corrected_claim" (add correctedClaim, the corrected text), "evidence_upgrade" (add relabeledGrounding as "assumption" or "unknown", or add evidenceNote), or "conceded_rescore" (add claimWithdrawn: true). An entry you do not resolve stays an unrecovered deduction: your revised score may not exceed your opening score minus the unrecovered total.',
+  ];
+  for (const entry of entries) {
+    lines.push(`- id: ${entry.id}; flawType: ${entry.flawType}; points: ${entry.points}; anchor: "${entry.anchor}"`);
+  }
+  return lines.join("\n");
+}
+
+function parseLedgerResolutions(value: unknown): LedgerResolution[] {
+  if (!Array.isArray(value)) return [];
+  const resolutions: LedgerResolution[] = [];
+  for (const item of value) {
+    const record = asRecord(item);
+    if (!record) continue;
+    const entryId = typeof record.entryId === "string" ? record.entryId.trim() : "";
+    const type = typeof record.type === "string" ? record.type.trim() : "";
+    if (!entryId || !(RESOLUTION_TYPES as readonly string[]).includes(type)) continue;
+    resolutions.push({
+      entryId,
+      type: type as ResolutionType,
+      ...(typeof record.correctedClaim === "string" ? { correctedClaim: record.correctedClaim.trim() } : {}),
+      ...(record.relabeledGrounding === "assumption" || record.relabeledGrounding === "unknown"
+        ? { relabeledGrounding: record.relabeledGrounding }
+        : {}),
+      ...(typeof record.evidenceNote === "string" ? { evidenceNote: record.evidenceNote.trim() } : {}),
+      ...(typeof record.claimWithdrawn === "boolean" ? { claimWithdrawn: record.claimWithdrawn } : {}),
+    });
+  }
+  return resolutions;
 }
 
 function stringList(value: unknown): string[] | null {
@@ -676,6 +882,7 @@ export function parseContribution(
       decision,
       vc,
       competitor,
+      ledgerResolutions: parseLedgerResolutions(record.ledgerResolutions),
     },
   };
 }

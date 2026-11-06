@@ -1,4 +1,5 @@
 import {
+  ledgerAppendixFor,
   parseContribution,
   parseModelJson,
   type CompetitorScorecard,
@@ -11,6 +12,7 @@ import {
   beginTurn,
   completeTurn,
   failTurn,
+  ledgerFor,
   openingComparisonFor,
   type DebateFailure,
   type DebateResult,
@@ -210,7 +212,8 @@ export async function runCompetitorTurn(
   const locked = started.value;
   const stage = locked.lock!.stage;
 
-  const generated = await generateContribution(locked, "competitor", stage, registry, client);
+  const appendix = stage === "rebuttal" ? ledgerAppendixFor(ledgerFor(locked, "competitor")) : "";
+  const generated = await generateContribution(locked, "competitor", stage, registry, client, appendix);
   if (!generated.ok) {
     return reject(locked, {
       code: generated.error.code,

@@ -136,7 +136,7 @@ describe("integrated debate regressions", () => {
     let prompt = "";
     vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
       prompt = JSON.parse(String(init.body)).messages[1].content;
-      const unavailable = Object.fromEntries(["challengeStatus", "challengeTarget", "challengeSource", "challengeClaim", "challengeAnchor", "challengeWhy", "challengeMust"].map((key) => [key, Array(4).fill("unavailable")]));
+      const unavailable = Object.fromEntries(["challengeStatus", "challengeTarget", "challengeSource", "challengeClaim", "challengeAnchor", "challengeWhy", "challengeMust", "challengeFlawType", "challengeSupportsScore"].map((key) => [key, Array(4).fill("unavailable")]));
       return response(raw("red_team", undefined, { summary: "Payment and integration evidence remain provisional.", fields: {
         ...unavailable, challengeTarget: [...SPECIALIST_ROLES], challengeUnavailable: Array(4).fill("No further supportable challenge was supplied."),
         contradictionStatus: "none", contradictionAgents: [], contradictionSources: [], contradictionAnchors: [],

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { validateBrief, type IdeaBrief } from "./brief";
-import { createRoleRegistry, parseContribution, SPECIALIST_ROLES, type SpecialistRole } from "./contract";
+import { computeLedgerEntries, createRoleRegistry, parseContribution, SPECIALIST_ROLES, type SpecialistRole } from "./contract";
 import { beginTurn, completeTurn, createRun, retryTurn, type DebateRun } from "./debate";
 import {
   RED_TEAM_INSTRUCTIONS,
@@ -105,6 +105,19 @@ function baseFields(extra: Record<string, unknown> = {}) {
     });
   }
   fields.challengeTarget = [...SPECIALIST_ROLES];
+  // Ledger classification defaults: a substantive slot that doesn't explicitly override these
+  // is treated as a load-bearing unsupported claim, so existing fixtures stay valid without
+  // having to opt into the ledger explicitly everywhere.
+  if (!("challengeFlawType" in fields)) {
+    fields.challengeFlawType = (fields.challengeStatus as string[]).map((status) =>
+      status === "substantive" ? "unsupported_load_bearing_claim" : "unavailable",
+    );
+  }
+  if (!("challengeSupportsScore" in fields)) {
+    fields.challengeSupportsScore = (fields.challengeStatus as string[]).map((status) =>
+      status === "substantive" ? "true" : "unavailable",
+    );
+  }
   return fields;
 }
 
@@ -158,6 +171,8 @@ function clinicReply(summary = "The fundability claim treats an unsourced market
     contradictionSources: ["vc-1", "cu-1"],
     contradictionAnchors: ["total market is $50B", "WILLINGNESS TO PAY: LOW"],
     contradictionExplanation: "A huge market claim does not survive a low willingness-to-pay claim.",
+    contradictionTarget: "vc",
+    contradictionSupportsScore: true,
     revisionWarranted: true,
     revisionTarget: "customer",
     revisionPosition: "4/10",
@@ -319,6 +334,8 @@ describe("Red Team role", () => {
           "no plan to purchase anything like this in the next year",
         ],
         contradictionExplanation: "One side reports budgeted demand, the other reports no purchase intent.",
+        contradictionTarget: "vc",
+        contradictionSupportsScore: true,
       }),
     );
     const result = await generateRedTeamReview(request(distinct), client(raw), registry());
@@ -487,10 +504,22 @@ describe("Red Team role", () => {
           "nobody i know would buy this",
         ],
         contradictionExplanation: "One side reports a willingness to pay while the other reports none.",
+        contradictionTarget: "vc",
+        contradictionSupportsScore: true,
       }),
     );
     const result = await generateRedTeamReview(request(sources), client(raw), registry());
     expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const envelope = parseContribution("red_team", "challenge", result.raw);
+    expect(envelope.ok).toBe(true);
+    if (!envelope.ok) return;
+    // No challenge slot exists here (missingAssessments covers competitor/engineer and the
+    // vc/customer slots default to unavailable), so this is a genuinely new, priced entry —
+    // not a case the no-double-pricing rule has anything to drop.
+    const entries = computeLedgerEntries(envelope.value);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ targetRole: "vc", flawType: "verified_contradiction", source: "contradiction" });
   });
 
   it("still rejects a challenge anchor that is not actually drawn from the cited claim", async () => {
@@ -500,6 +529,106 @@ describe("Red Team role", () => {
     const result = await generateRedTeamReview(request(clinicSources), client(JSON.stringify(parsed)), registry());
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error.message).toContain("quote or faithfully include");
+  });
+
+  it("rejects a substantive slot whose flaw classification isn't one of the fixed flaw types", async () => {
+    const parsed = JSON.parse(clinicReply());
+    parsed.fields.challengeFlawType[0] = "invented_flaw_category";
+    const result = await generateRedTeamReview(request(clinicSources), client(JSON.stringify(parsed)), registry());
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.message).toContain("fixed flaw types");
+  });
+
+  it("rejects a substantive slot whose challengeSupportsScore isn't true or false", async () => {
+    const parsed = JSON.parse(clinicReply());
+    parsed.fields.challengeSupportsScore[0] = "maybe";
+    const result = await generateRedTeamReview(request(clinicSources), client(JSON.stringify(parsed)), registry());
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.message).toContain("true or false");
+  });
+
+  it("rejects an unavailable slot that still classifies a flaw or score support", async () => {
+    const parsed = JSON.parse(clinicReply());
+    for (const key of ["challengeStatus", "challengeSource", "challengeClaim", "challengeAnchor", "challengeWhy", "challengeMust"]) {
+      parsed.fields[key][3] = "unavailable";
+    }
+    parsed.fields.challengeUnavailable[3] = "Engineer supplied only tested facts.";
+    // Leave challengeFlawType/challengeSupportsScore at the substantive defaults for slot 3.
+    const result = await generateRedTeamReview(request(clinicSources), client(JSON.stringify(parsed)), registry());
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.message).toContain("cannot classify a flaw or score support");
+  });
+
+  it("rejects a verified contradiction with no target naming one of the two disputing agents", async () => {
+    const parsed = JSON.parse(clinicReply());
+    delete parsed.fields.contradictionTarget;
+    const result = await generateRedTeamReview(request(clinicSources), client(JSON.stringify(parsed)), registry());
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.message).toContain("one of the two disputing agents");
+  });
+
+  it("rejects a verified contradiction whose target is neither of the two disputing agents", async () => {
+    const parsed = JSON.parse(clinicReply());
+    parsed.fields.contradictionTarget = "engineer";
+    const result = await generateRedTeamReview(request(clinicSources), client(JSON.stringify(parsed)), registry());
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.message).toContain("one of the two disputing agents");
+  });
+
+  it("rejects a verified contradiction whose contradictionSupportsScore isn't boolean", async () => {
+    const parsed = JSON.parse(clinicReply());
+    parsed.fields.contradictionSupportsScore = "true";
+    const result = await generateRedTeamReview(request(clinicSources), client(JSON.stringify(parsed)), registry());
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.message).toContain("contradictionSupportsScore must be boolean");
+  });
+
+  it("drops the contradiction entry when a challenge slot already prices the same anchor", async () => {
+    const result = await generateRedTeamReview(request(clinicSources), client(clinicReply()), registry());
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const envelope = parseContribution("red_team", "challenge", result.raw);
+    expect(envelope.ok).toBe(true);
+    if (!envelope.ok) return;
+    const entries = computeLedgerEntries(envelope.value);
+    const contradictionEntry = entries.find((entry) => entry.source === "contradiction");
+    expect(contradictionEntry).toBeUndefined();
+    // The contradiction here falsifies the same "vc" anchor a challenge slot already prices
+    // (both claim "total market is $50B"), so no-double-pricing correctly drops it; the VC
+    // challenge-slot entry is what carries the deduction instead.
+    const vcEntry = entries.find((entry) => entry.targetRole === "vc" && entry.source === "challenge");
+    expect(vcEntry).toBeDefined();
+  });
+
+  it("does not price a contradiction the opposes() vocabulary check can't confirm", async () => {
+    const distinct = [
+      source("vc-6", "vc", "Enterprise buyers already budgeted for this category this quarter.", "MAYBE", 55),
+      source("cu-6", "customer", "Our team has no plan to purchase anything like this in the next year.", "unsure"),
+    ];
+    const raw = payload(
+      "Competitor and Engineer were not supplied, so this is not a complete committee review.",
+      baseFields({
+        missingAssessments: ["competitor", "engineer"],
+        reviewComplete: false,
+        contradictionStatus: "present",
+        contradictionAgents: ["vc", "customer"],
+        contradictionSources: ["vc-6", "cu-6"],
+        contradictionAnchors: [
+          "Enterprise buyers already budgeted for this category this quarter",
+          "no plan to purchase anything like this in the next year",
+        ],
+        contradictionExplanation: "One side reports budgeted demand, the other reports no purchase intent.",
+        contradictionTarget: "vc",
+        contradictionSupportsScore: true,
+      }),
+    );
+    const result = await generateRedTeamReview(request(distinct), client(raw), registry());
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const envelope = parseContribution("red_team", "challenge", result.raw);
+    expect(envelope.ok).toBe(true);
+    if (!envelope.ok) return;
+    expect(computeLedgerEntries(envelope.value)).toHaveLength(0);
   });
 });
 
@@ -555,7 +684,7 @@ describe("role coverage regressions", () => {
 
   it("retains Engineer's assigned slot without fabricating an unsupported challenge", async () => {
     const parsed = JSON.parse(clinicReply());
-    for (const key of ["challengeStatus", "challengeSource", "challengeClaim", "challengeAnchor", "challengeWhy", "challengeMust"]) {
+    for (const key of ["challengeStatus", "challengeSource", "challengeClaim", "challengeAnchor", "challengeWhy", "challengeMust", "challengeFlawType", "challengeSupportsScore"]) {
       parsed.fields[key][3] = "unavailable";
     }
     parsed.fields.challengeUnavailable[3] = "Engineer supplied only tested facts, with no unsupported delivery estimate.";
