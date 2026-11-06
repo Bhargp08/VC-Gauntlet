@@ -521,10 +521,44 @@ describe("Chair shape normalisation", () => {
   it("accepts the whole payload wrapped one level deeper under a key such as chair or verdict", () => {
     const run = ready();
     const base = JSON.parse(payload("KILL", { fields: { finalNote: "Stop. Do not build this wedge." } }));
-    for (const key of ["chair", "verdict", "output", "response", "result", "payload"]) {
+    for (const key of ["chair", "verdict", "output", "response", "result", "payload", "data", "content"]) {
       const result = normalizeChairPayload(run, JSON.stringify({ [key]: base }));
       expect(result.ok, `wrapper "${key}": ${JSON.stringify(result)}`).toBe(true);
     }
+  });
+
+  it("accepts a wrapped envelope even when a sibling summary is present, and accepts two wrapper levels", () => {
+    const run = ready();
+    const base = JSON.parse(payload("KILL", { fields: { finalNote: "Stop. Do not build this wedge." } }));
+    const withSibling = normalizeChairPayload(
+      run,
+      JSON.stringify({ summary: "Committee judgment.", chair: base }),
+    );
+    expect(withSibling.ok, JSON.stringify(withSibling)).toBe(true);
+    if (withSibling.ok) {
+      const parsed = JSON.parse(withSibling.raw) as { fields: { displayVerdict: string }; decision: { verdict: string } };
+      expect(parsed.fields.displayVerdict).toBe("KILL");
+      expect(parsed.decision.verdict).toBe("pass");
+    }
+
+    const double = normalizeChairPayload(run, JSON.stringify({ output: { chair: base } }));
+    expect(double.ok, JSON.stringify(double)).toBe(true);
+  });
+
+  it("accepts biggestUnresolvedRisk that matches decision.unresolvedRisks under case or whitespace drift", () => {
+    const run = ready();
+    const raw = JSON.parse(
+      payload("KILL", { fields: { finalNote: "Stop. Do not build this wedge." } }),
+    ) as { fields: Record<string, unknown>; decision: { unresolvedRisks: string[] } };
+    raw.fields.biggestUnresolvedRisk = "No clinic has prepaid after a pilot.";
+    raw.decision.unresolvedRisks = ["no clinic has  prepaid after a pilot"];
+    const result = normalizeChairPayload(run, JSON.stringify(raw));
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+
+    raw.decision.unresolvedRisks = ["Willingness to pay is still entirely unproven."];
+    const rejected = normalizeChairPayload(run, JSON.stringify(raw));
+    expect(rejected.ok).toBe(false);
+    if (!rejected.ok) expect(rejected.message).toMatch(/biggest unresolved risk must appear/i);
   });
 
   it("accepts fields flattened onto the top-level record instead of nested under fields", () => {
