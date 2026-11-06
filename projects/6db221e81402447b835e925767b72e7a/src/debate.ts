@@ -6,6 +6,7 @@ import {
   isSpecialist,
   parseContribution,
   type ContributionStage,
+  type OpeningComparison,
   type RoleEnvelope,
   type RoleId,
   type SpecialistRole,
@@ -126,6 +127,13 @@ function specialistsDone(run: DebateRun, stage: ContributionStage): boolean {
   return SPECIALIST_ROLES.every((role) => hasContribution(run, role, stage));
 }
 
+/** The role's opening assessment position and primary score, for deriving an omitted rebuttal changed flag. */
+export function openingComparisonFor(run: DebateRun, role: RoleId): OpeningComparison | null {
+  const opening = run.messages.find((message) => message.speaker === role && message.stage === "assessment");
+  if (!opening?.envelope) return null;
+  return { positionLabel: opening.envelope.positionLabel, score: getPrimaryScore(opening.envelope) };
+}
+
 export function requiredStagesComplete(run: DebateRun): boolean {
   return (
     specialistsDone(run, "assessment") &&
@@ -241,7 +249,8 @@ export function completeTurn(run: DebateRun, raw: string): DebateResult {
       role,
     });
   }
-  const parsed = parseContribution(role, stage, raw);
+  const opening = stage === "rebuttal" && isSpecialist(role) ? openingComparisonFor(run, role) : undefined;
+  const parsed = parseContribution(role, stage, raw, opening);
   if (!parsed.ok) {
     const error: DebateFailure = {
       code: "invalid_response",

@@ -3,6 +3,7 @@ import {
   parseModelJson,
   type CompetitorScorecard,
   type ContributionStage,
+  type OpeningComparison,
   type RoleEnvelope,
   type RoleRegistry,
 } from "./contract";
@@ -10,6 +11,7 @@ import {
   beginTurn,
   completeTurn,
   failTurn,
+  openingComparisonFor,
   type DebateFailure,
   type DebateResult,
   type DebateRun,
@@ -177,8 +179,8 @@ function renderCard(card: CompetitorScorecard): string {
   ].join("\n");
 }
 
-function withRenderedCard(raw: string, stage: ContributionStage): string {
-  const parsed = parseContribution("competitor", stage, raw);
+function withRenderedCard(raw: string, stage: ContributionStage, opening?: OpeningComparison | null): string {
+  const parsed = parseContribution("competitor", stage, raw, opening);
   if (!parsed.ok || !parsed.value.competitor) return raw;
   let record: unknown;
   try {
@@ -218,7 +220,8 @@ export async function runCompetitorTurn(
     });
   }
 
-  const parsed = parseContribution("competitor", stage, generated.raw);
+  const opening = stage === "rebuttal" ? openingComparisonFor(locked, "competitor") : undefined;
+  const parsed = parseContribution("competitor", stage, generated.raw, opening);
   if (parsed.ok) {
     const problem = guard(locked, stage, parsed.value);
     if (problem) {
@@ -240,7 +243,7 @@ export async function runCompetitorTurn(
   }
   const raw =
     stage === "assessment" || stage === "rebuttal"
-      ? withRenderedCard(generated.raw, stage)
+      ? withRenderedCard(generated.raw, stage, opening)
       : generated.raw;
   return completeTurn(locked, raw);
 }
