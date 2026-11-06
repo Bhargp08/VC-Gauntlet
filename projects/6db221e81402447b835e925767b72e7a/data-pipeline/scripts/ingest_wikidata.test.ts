@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { discoveryQuery, detailQuery, main, mapEntity, newCounts, queryClient, retryAfter, writeEntity } from './ingest_wikidata.ts';
+import { discoveryQuery, detailQuery, dispositionFromEntity, main, mapEntity, newCounts, queryClient, retryAfter, writeEntity } from './ingest_wikidata.ts';
 import { normalizeName } from './lib/normalize.ts';
 import { canWriteStatus, rank } from './lib/status_precedence.ts';
 
@@ -171,7 +171,7 @@ test('exhausted detail batches split; terminal failures are logged and reject th
       if (query.includes('SELECT DISTINCT ?c')) return response(['Q1', 'Q2'].map(c => binding({ c: uri(c) })));
       if (query.includes('VALUES ?c { wd:Q1 }')) return response([entity('Q1', 'Survives')]);
       failedAttempts++; return new Response('', { status: 503 });
-    } }), /failed batches/);
+    } }), /unresolved Wikidata fetches/);
     assert.equal(failedAttempts, 8);
     assert.ok(logs.some(s => s.includes('Failed batch classes=Q4830453 entities=Q2')));
     const db = new DatabaseSync(join(dir, 'outcomes.db')); assert.equal(db.prepare('SELECT COUNT(*) AS n FROM companies').get()?.n, 1); db.close();
@@ -215,6 +215,48 @@ test('entity transaction rolls back company, mapping and provenance if an extern
     assert.equal(counts.created, 0);
     for (const table of ['companies', 'external_ids', 'provenance']) assert.equal(db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get()?.n, 0);
   } finally { db.close(); }
+});
+
+test('targeted QIDs classify missing, somevalue, and precise inception without a class scan', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wikidata-qids-'));
+  const queries: string[] = [];
+  try {
+    const counts = await main({ userAgent: 'Test', dbPath: join(dir, 'outcomes.db'), qids: ['Q1', 'Q2', 'Q3'], sleep: async () => {}, log: silent,
+      request: async (url, init) => {
+        const text = String(url);
+        if (text.includes('wbgetentities')) {
+          const id = new URL(text).searchParams.get('ids')!;
+          const entities: Record<string, unknown> = {
+            Q1: { id: 'Q1', missing: '' },
+            Q2: { id: 'Q2', labels: { en: { value: 'Somevalue Co' } }, claims: { P571: [{ rank: 'normal', mainsnak: { snaktype: 'somevalue' } }] } },
+            Q3: { id: 'Q3', labels: { en: { value: 'Recovered, Inc.' } }, claims: { P571: [{ rank: 'normal', mainsnak: { snaktype: 'value', datavalue: { value: { time: '+2019-00-00T00:00:00Z', precision: 9 } } } }] } },
+          };
+          return Response.json({ entities: { [id]: entities[id] } });
+        }
+        queries.push(new URLSearchParams(String(init?.body)).get('query') ?? '');
+        return response([binding({ excluded: 'false' })]);
+      } });
+    assert.equal(queries.some(query => query.includes('P279* wd:Q4830453')), false);
+    assert.equal(counts.dispositions.unavailable, 1);
+    assert.equal(counts.dispositions.nonApplicable, 1);
+    assert.equal(counts.dispositions.recovered, 1);
+    assert.equal(counts.failedBatches, 0); assert.equal(counts.created, 1);
+    const db = new DatabaseSync(join(dir, 'outcomes.db'));
+    const row = db.prepare('SELECT name, founded_year FROM companies').get() as { name: string; founded_year: number };
+    assert.equal(row.name, 'Recovered, Inc.'); assert.equal(row.founded_year, 2019);
+    db.close();
+    assert.equal(dispositionFromEntity('Q9', { id: 'Q9', redirects: { to: 'Q8' } }).disposition, 'redirect');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('an unresolved entity lookup is not reported as a successful gap', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wikidata-unresolved-'));
+  try {
+    await assert.rejects(main({ userAgent: 'Test', dbPath: join(dir, 'outcomes.db'), qids: ['Q1'], sleep: async () => {}, log: silent,
+      request: async () => new Response('', { status: 503 }) }), /unresolved Wikidata fetches/);
+    const db = new DatabaseSync(join(dir, 'outcomes.db'));
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM companies').get()?.n, 0); db.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('CLI through a symlinked directory runs instead of exiting silently', () => {

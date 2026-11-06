@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { normalizeName } from './lib/normalize.ts';
-import { classify, detectChapter, extractItems, ingestCompanies, newCounts, parseFormIndex, SecClient, searchBankruptcies, loadCompany, main } from './ingest_edgar_public.ts';
+import { classify, detectChapter, extractItems, ingestCompanies, ingestGrouped, newCounts, parseFormIndex, SecClient, searchBankruptcies, loadCompany, main } from './ingest_edgar_public.ts';
 import type { CompanyEvidence, Filing } from './ingest_edgar_public.ts';
 const f = (form: string, date: string, extra: Partial<Filing> = {}): Filing => ({ cik: '1', form, date, accession: form+date, url: 'https://example.test/'+form+date, ...extra });
 const bankruptcy = (chapter: 7 | 11, date = '2023-01-01') => f('8-K', date, { chapter, items:['1.03'] });
@@ -153,6 +153,29 @@ test('SEC retries only after failure with bounded backoff', async () => {
 test('main fails before network or database access without SEC_USER_AGENT', async()=> {
   const saved=process.env.SEC_USER_AGENT; delete process.env.SEC_USER_AGENT;
   try { await assert.rejects(main([]),/SEC_USER_AGENT/); } finally { if(saved!==undefined) process.env.SEC_USER_AGENT=saved; }
+});
+
+test('one company is committed before a later HTTP 500, and resume skips the completed CIK', async () => {
+  const db = database();
+  const cache = mkdtempSync(join(tmpdir(), 'edgar-progress-'));
+  const counts = newCounts();
+  const load = async (cik: string) => {
+    if (cik === '2') throw new Error('SEC HTTP 500: https://efts.sec.gov/LATEST/search-index?ciks=0000000002');
+    return evidence([bankruptcy(7)], undefined, { cik, name: `Example ${cik}` });
+  };
+  try {
+    await ingestGrouped(db, [['1', [bankruptcy(7)]], ['2', [bankruptcy(7)]]], load, cache, counts, () => {});
+    assert.equal(counts.fetchFailures, 1); assert.equal(counts.created, 1);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM companies').get()!.n, 1);
+    const second: string[] = [];
+    const again = newCounts();
+    await ingestGrouped(db, [['1', [bankruptcy(7)]], ['2', [bankruptcy(7)]]], async cik => {
+      second.push(cik); return evidence([bankruptcy(7)], undefined, { cik, name: `Example ${cik}` });
+    }, cache, again, () => {});
+    assert.deepEqual(second, ['2']); assert.equal(again.fetchFailures, 0); assert.equal(again.created, 1);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM companies').get()!.n, 2);
+    await assert.rejects(ingestGrouped(db, [['3', [bankruptcy(7)]]], async () => { throw new Error('schema exploded'); }, cache, newCounts(), () => {}), /schema exploded/);
+  } finally { db.close(); rmSync(cache, { recursive: true, force: true }); }
 });
 
 test('CLI through a symlinked directory runs instead of exiting silently', () => {

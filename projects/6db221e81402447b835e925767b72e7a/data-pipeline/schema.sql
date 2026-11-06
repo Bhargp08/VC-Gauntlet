@@ -21,6 +21,9 @@ CREATE TABLE companies (
     company_scale TEXT NOT NULL DEFAULT 'unknown'
         CHECK (company_scale IN ('startup', 'smb', 'public', 'enterprise', 'unknown')),
     source_dataset TEXT NOT NULL,
+    -- NULL state is unknown and is not an identity key. Form D stores the
+    -- exact STATEORCOUNTRY|JURISDICTIONOFINC pair; other sources leave it NULL.
+    state TEXT,
     CHECK (dissolved_year >= founded_year),
     UNIQUE (name_normalized, founded_year)
 );
@@ -60,6 +63,16 @@ CREATE TABLE provenance (
     source_dataset TEXT NOT NULL,
     fetched_at TEXT NOT NULL,
     PRIMARY KEY (company_id, field)
+);
+
+-- Ambiguous Form D name collisions held for review. A row here is not a merge.
+CREATE TABLE identity_reviews (
+    source_dataset TEXT NOT NULL,
+    native_id TEXT NOT NULL,
+    candidate_company_id TEXT NOT NULL REFERENCES companies(id),
+    reason TEXT NOT NULL,
+    recorded_at TEXT NOT NULL,
+    PRIMARY KEY (source_dataset, native_id, candidate_company_id, reason)
 );
 
 CREATE TABLE macro_rates (
