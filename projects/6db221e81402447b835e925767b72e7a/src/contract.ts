@@ -116,6 +116,12 @@ export interface RoleEnvelope {
   competitor: CompetitorScorecard | null;
 }
 
+/** The opening position and primary score to compare a rebuttal against, when deriving an omitted changed flag. */
+export interface OpeningComparison {
+  positionLabel: string;
+  score: number | null;
+}
+
 export interface RoleSlot {
   id: RoleId;
   label: string;
@@ -266,7 +272,9 @@ function requiredString(record: Record<string, unknown>, key: string): string | 
 /**
  * Recovers a rebuttal's changed flag from the shapes the model actually produces:
  * a real JSON boolean, the strings "true"/"false", or the same value nested under
- * fields. Does not invent a decision from scores or prose.
+ * fields. Never invents a decision from scores or prose itself; when this returns
+ * null, parseContribution may still derive the flag from the model's own reported
+ * score and position delta against its opening assessment — see deriveChangedFlag.
  */
 function readChangedFlag(record: Record<string, unknown>, fields: RoleFields): boolean | null {
   const candidates: unknown[] = [record.changed];
@@ -287,6 +295,28 @@ function readChangeReason(record: Record<string, unknown>, fields: RoleFields): 
   if (top) return top;
   const nested = fields.changeReason;
   return typeof nested === "string" && nested.trim() ? nested.trim() : null;
+}
+
+/**
+ * Derives an omitted rebuttal's changed flag from the model's own reported score and
+ * position against its opening assessment: true if either differs, false only if
+ * both match. This fills a true omission only — a flag the model did supply is read
+ * by readChangedFlag() first and never reaches here, and a supplied flag that
+ * contradicts this same delta is still rejected by the existing per-role guards.
+ * Returns null when there is no opening to compare against, so the omitted-flag
+ * rejection stands. changeReason is never derived here or anywhere else: inventing
+ * the specialist's stated reason for a change is the fabrication this guards against.
+ */
+function deriveChangedFlag(
+  opening: OpeningComparison | null | undefined,
+  positionLabel: string,
+  revisedScore: number | null,
+): boolean | null {
+  if (!opening) return null;
+  const positionDiffers = opening.positionLabel !== positionLabel;
+  const scoreDiffers =
+    opening.score !== null && revisedScore !== null && opening.score !== revisedScore;
+  return positionDiffers || scoreDiffers;
 }
 
 function stringList(value: unknown): string[] | null {
@@ -529,6 +559,7 @@ export function parseContribution(
   role: RoleId,
   stage: ContributionStage,
   raw: string,
+  opening?: OpeningComparison | null,
 ): ParseResult {
   let parsed: unknown;
   try {
@@ -568,11 +599,16 @@ export function parseContribution(
   let changeReason: string | null = null;
   if (stage === "rebuttal") {
     changed = readChangedFlag(record, fields);
+    let derived = false;
+    if (changed == null) {
+      changed = deriveChangedFlag(opening, positionLabel, getPrimaryScore({ role, stage, fields }));
+      derived = changed != null;
+    }
     if (changed == null) {
       return invalid("A rebuttal must state whether the recommendation changed.");
     }
     changeReason = readChangeReason(record, fields);
-    if (!changeReason) {
+    if (!changeReason && !(derived && !changed)) {
       return invalid("A rebuttal must explain why the recommendation changed or held.");
     }
   }

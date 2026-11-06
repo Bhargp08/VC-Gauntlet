@@ -9,6 +9,7 @@ import {
   beginTurn,
   completeTurn,
   failTurn,
+  openingComparisonFor,
   type DebateFailure,
   type DebateResult,
   type DebateRun,
@@ -127,7 +128,8 @@ export async function runVcTurn(
     });
   }
 
-  const parsed = parseContribution("vc", stage, generated.raw);
+  const opening = stage === "rebuttal" ? openingComparisonFor(locked, "vc") : undefined;
+  const parsed = parseContribution("vc", stage, generated.raw, opening);
   if (parsed.ok) {
     const problem = guard(locked, stage, parsed.value);
     if (problem) {

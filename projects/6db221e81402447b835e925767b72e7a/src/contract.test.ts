@@ -134,6 +134,8 @@ describe("shared envelope", () => {
       expect(fromFields.value.changeReason).toBe("The opening recommendation still holds.");
     }
 
+    // No opening comparison is passed here, so there is nothing to derive the flag
+    // from: the omission still rejects outright.
     const missing = { ...base };
     delete (missing as { changed?: unknown }).changed;
     const rejected = parseContribution("customer", "rebuttal", JSON.stringify(missing));
@@ -149,6 +151,90 @@ describe("shared envelope", () => {
         JSON.stringify({ ...base, changeReason: "" }),
       ).ok,
     ).toBe(false);
+  });
+
+  describe("rebuttal changed-flag derivation", () => {
+    const base = {
+      summary: "The buyer still will not switch.",
+      rationale: "Switching cost outweighs the call-booking gain.",
+      assumptions: [{ statement: "Payment intent is untested.", grounding: "assumption" }],
+      risks: ["The buyer may not switch."],
+      positionLabel: "skeptical",
+      changeReason: "The challenge confirmed switching friction.",
+    };
+    const opening = (score: number, positionLabel = "skeptical") => ({ positionLabel, score });
+    const withScore = (score: number, positionLabel = "skeptical", extra: Record<string, unknown> = {}) => {
+      const payload: Record<string, unknown> = { ...base, positionLabel, fields: { adoptionScore: score } };
+      delete payload.changed;
+      return { ...payload, ...extra };
+    };
+
+    it("derives changed true when the omitted flag's score moved against the opening", () => {
+      const result = parseContribution(
+        "customer",
+        "rebuttal",
+        JSON.stringify(withScore(55)),
+        opening(42),
+      );
+      expect(result.ok, JSON.stringify(result)).toBe(true);
+      if (result.ok) expect(result.value.changed).toBe(true);
+    });
+
+    it("derives changed true when the omitted flag's position moved against the opening", () => {
+      const result = parseContribution(
+        "customer",
+        "rebuttal",
+        JSON.stringify(withScore(42, "receptive")),
+        opening(42, "skeptical"),
+      );
+      expect(result.ok, JSON.stringify(result)).toBe(true);
+      if (result.ok) expect(result.value.changed).toBe(true);
+    });
+
+    it("derives changed false and does not require changeReason when score and position both hold", () => {
+      const payload = withScore(42, "skeptical");
+      delete (payload as { changeReason?: unknown }).changeReason;
+      const result = parseContribution("customer", "rebuttal", JSON.stringify(payload), opening(42));
+      expect(result.ok, JSON.stringify(result)).toBe(true);
+      if (result.ok) {
+        expect(result.value.changed).toBe(false);
+        expect(result.value.changeReason).toBeNull();
+      }
+    });
+
+    it("rejects a derived true change with no changeReason, naming the reason rather than the flag", () => {
+      const payload = withScore(55, "skeptical");
+      delete (payload as { changeReason?: unknown }).changeReason;
+      const result = parseContribution("customer", "rebuttal", JSON.stringify(payload), opening(42));
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.error.message).toMatch(/must explain why the recommendation changed/i);
+        expect(result.error.message).not.toMatch(/must state whether the recommendation changed/i);
+      }
+    });
+
+    it("passes a stated flag through unchanged instead of overriding it with the derived delta", () => {
+      // Derivation only fills an omission. A stated flag that contradicts the
+      // delta is passed through as-is here; the per-role guards (vc.ts,
+      // competitor.ts) and the generic rebuttal guard in debate.ts are what
+      // reject the contradiction, and their existing tests cover that.
+      const result = parseContribution(
+        "customer",
+        "rebuttal",
+        JSON.stringify({ ...withScore(55, "skeptical"), changed: false }),
+        opening(42),
+      );
+      expect(result.ok, JSON.stringify(result)).toBe(true);
+      if (result.ok) expect(result.value.changed).toBe(false);
+    });
+
+    it("never derives a changeReason, even when the flag is supplied and changeReason is omitted", () => {
+      const payload = { ...withScore(55, "skeptical"), changed: true };
+      delete (payload as { changeReason?: unknown }).changeReason;
+      const result = parseContribution("customer", "rebuttal", JSON.stringify(payload), opening(42));
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.error.message).toMatch(/must explain why the recommendation changed/i);
+    });
   });
 
   it("requires a pivot direction only on a Chair pivot", () => {
