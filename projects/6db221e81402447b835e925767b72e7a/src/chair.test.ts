@@ -494,3 +494,109 @@ describe("Chair attribution across the full transcript", () => {
     expect(normalizeChairPayload(run, raw.replace('"changeSource":"customer"', '"changeSource":"vc"')).ok).toBe(false);
   });
 });
+
+describe("Chair shape normalisation", () => {
+  it("accepts the whole payload wrapped one level deeper under a key such as chair or verdict", () => {
+    const run = ready();
+    const base = JSON.parse(payload("KILL", { fields: { finalNote: "Stop. Do not build this wedge." } }));
+    for (const key of ["chair", "verdict", "output", "response", "result", "payload"]) {
+      const result = normalizeChairPayload(run, JSON.stringify({ [key]: base }));
+      expect(result.ok, `wrapper "${key}": ${JSON.stringify(result)}`).toBe(true);
+    }
+  });
+
+  it("accepts fields flattened onto the top-level record instead of nested under fields", () => {
+    const run = ready();
+    const base = JSON.parse(
+      payload("KILL", { fields: { finalNote: "Stop. Do not build this wedge." } }),
+    ) as { fields: Record<string, unknown> } & Record<string, unknown>;
+    const { fields, ...rest } = base;
+    const flattened = { ...rest, ...fields };
+    const result = normalizeChairPayload(run, JSON.stringify(flattened));
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+  });
+
+  it("accepts decision fields flattened onto the top-level record instead of nested under decision", () => {
+    const run = ready();
+    const base = JSON.parse(
+      payload("KILL", { fields: { finalNote: "Stop. Do not build this wedge." } }),
+    ) as { decision: Record<string, unknown> } & Record<string, unknown>;
+    const { decision, ...rest } = base;
+    const flattened = { ...rest, ...decision };
+    const result = normalizeChairPayload(run, JSON.stringify(flattened));
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+  });
+
+  it("accepts decision supplied as a bare verdict string alongside flattened decision arrays", () => {
+    const run = ready();
+    const base = JSON.parse(
+      payload("KILL", { fields: { finalNote: "Stop. Do not build this wedge." } }),
+    ) as { decision: { verdict: string; decisiveReasons: string[]; disagreements: string[]; unresolvedRisks: string[]; nextSteps: string[] } } & Record<string, unknown>;
+    const { decision, ...rest } = base;
+    const flattened = {
+      ...rest,
+      decisiveReasons: decision.decisiveReasons,
+      disagreements: decision.disagreements,
+      unresolvedRisks: decision.unresolvedRisks,
+      nextSteps: decision.nextSteps,
+      decision: decision.verdict,
+    };
+    const result = normalizeChairPayload(run, JSON.stringify(flattened));
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+  });
+
+  it("still rejects a response with no recoverable fields or decision", () => {
+    const run = ready();
+    const result = normalizeChairPayload(run, JSON.stringify({ summary: "A verdict was reached.", rationale: "Trust me, it is a KILL." }));
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.message).toMatch(/missing structured fields/i);
+  });
+
+  it("still rejects a non-object response", () => {
+    const run = ready();
+    const result = normalizeChairPayload(run, JSON.stringify("It is a clear PASS."));
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.message).toMatch(/must be a JSON object/i);
+  });
+});
+
+describe("Chair concession attribution", () => {
+  it("accepts bare prose use of 'conceded' that is not attributed to a named specialist", () => {
+    const run = ready();
+    const raw = JSON.parse(payload("KILL", { fields: { finalNote: "Stop. Do not build this wedge." } })) as {
+      fields: Record<string, unknown>;
+    };
+    raw.fields.whatChanged = "The debate did not change the conclusion, despite points conceded in earlier rounds.";
+    delete raw.fields.concessionsCited;
+    const result = normalizeChairPayload(run, JSON.stringify(raw));
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+  });
+
+  it("still rejects a concession attributed to a named specialist without concessionsCited", () => {
+    const run = ready();
+    const raw = JSON.parse(payload("PIVOT")) as { fields: Record<string, unknown> };
+    raw.fields.whatChanged = "Customer conceded the buyer is wrong.";
+    raw.fields.debateChanged = true;
+    raw.fields.changeSource = "customer";
+    raw.fields.changeExcerpt = "customer says skeptical";
+    raw.fields.finalNote = "Sell to clinic groups, not independent managers.";
+    delete raw.fields.concessionsCited;
+    const result = normalizeChairPayload(run, JSON.stringify(raw));
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.message).toMatch(/invented a concession/i);
+  });
+
+  it("still rejects an invented concession attributed to a specialist who made none, even when cited", () => {
+    const run = ready();
+    const conceded = JSON.parse(payload("PIVOT")) as { fields: Record<string, unknown> };
+    conceded.fields.whatChanged = "Engineer conceded the build estimate was wrong.";
+    conceded.fields.debateChanged = true;
+    conceded.fields.changeSource = "engineer";
+    conceded.fields.changeExcerpt = "engineer says buildable";
+    conceded.fields.concessionsCited = ["engineer"];
+    conceded.fields.finalNote = "Sell to clinic groups, not independent managers.";
+    const result = normalizeChairPayload(run, JSON.stringify(conceded));
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.message).toMatch(/invented a concession/i);
+  });
+});
