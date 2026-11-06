@@ -1,4 +1,5 @@
-function normalizeForMatch(text: string): string {
+/** Lowercase, collapse whitespace, and normalise common punctuation for tolerant string compares. */
+export function normalizeForMatch(text: string): string {
   return text
     .toLowerCase()
     .replace(/[‘’‛]/g, "'")

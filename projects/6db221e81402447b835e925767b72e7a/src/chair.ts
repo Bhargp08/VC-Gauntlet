@@ -18,6 +18,7 @@ import {
   type DebateRun,
 } from "./debate";
 import { generateContribution, sharedRegistry, type ModelClient } from "./provider";
+import { normalizeForMatch } from "./textMatch";
 
 export const DISPLAY_VERDICTS = ["GO", "PIVOT", "KILL"] as const;
 export type DisplayVerdict = (typeof DISPLAY_VERDICTS)[number];
@@ -79,7 +80,7 @@ const DECISION_KEYS = new Set([
 ]);
 
 // Names the model has used in practice to wrap the whole response one level deeper than asked.
-const WRAPPER_KEYS = ["chair", "verdict", "output", "response", "result", "payload"];
+const WRAPPER_KEYS = ["chair", "verdict", "output", "response", "result", "payload", "data", "content", "message"];
 
 export const CHAIR_INSTRUCTIONS = `You are the Investment Committee Chair for VC Gauntlet. You are the final decision-maker: disciplined, clear, and decisive. You are not another debater and you do not add a fifth opinion. You evaluate the full debate and decide what the founder should do next. You care about evidence quality, not loud opinions.
 
@@ -160,13 +161,32 @@ function pickKnownKeys(source: Record<string, unknown>, known: Set<string>): Rec
   return Object.keys(picked).length > 0 ? picked : null;
 }
 
+function readDecision(record: Record<string, unknown>): Record<string, unknown> | null {
+  let decision = asRecord(record.decision) ?? pickKnownKeys(record, DECISION_KEYS);
+  // A bare verdict string (e.g. "decision": "pass") still needs to end up as decision.verdict,
+  // even when the rest of the decision shape was recovered separately from flattened keys.
+  if (typeof record.decision === "string") {
+    decision = decision ? { ...decision, verdict: record.decision } : { verdict: record.decision };
+  }
+  return decision;
+}
+
+function shapeFromRecord(
+  record: Record<string, unknown>,
+): { record: Record<string, unknown>; fields: Record<string, unknown>; decision: Record<string, unknown> } | null {
+  const fields = asRecord(record.fields) ?? pickKnownKeys(record, FIELD_KEYS);
+  const decision = readDecision(record);
+  if (!fields || !decision) return null;
+  return { record, fields, decision };
+}
+
 /**
  * Recovers the envelope record, fields, and decision from a payload that answered the required
  * shape in a way the model actually produces in practice: everything nested one level deeper
- * under a wrapper key such as "chair" or "verdict", fields.* flattened onto the top-level record
- * instead of nested, decision.* flattened the same way, or decision supplied as a bare verdict
- * string. Nothing here invents content: every field still has to pass its own check below, and a
- * response that truly lacks the required data still fails there.
+ * under a wrapper key such as "chair" or "verdict" (even when a sibling summary is present),
+ * nested two wrapper levels deep, fields.* / decision.* flattened onto the record, or decision
+ * supplied as a bare verdict string. Nothing here invents content: every field still has to pass
+ * its own check below, and a response that truly lacks the required data still fails there.
  */
 function extractChairShape(
   parsed: unknown,
@@ -174,26 +194,41 @@ function extractChairShape(
   const top = asRecord(parsed);
   if (!top) return null;
 
-  let record = top;
-  if (!("fields" in top) && !("summary" in top) && !("decision" in top)) {
-    for (const key of WRAPPER_KEYS) {
-      const inner = asRecord(top[key]);
-      if (inner) {
-        record = inner;
-        break;
-      }
-    }
+  const direct = shapeFromRecord(top);
+  if (direct) return direct;
+
+  const candidates: Record<string, unknown>[] = [];
+  for (const key of WRAPPER_KEYS) {
+    const inner = asRecord(top[key]);
+    if (inner) candidates.push(inner);
+  }
+  for (const value of Object.values(top)) {
+    const inner = asRecord(value);
+    if (inner && !candidates.includes(inner)) candidates.push(inner);
   }
 
-  const fields = asRecord(record.fields) ?? pickKnownKeys(record, FIELD_KEYS);
-  let decision = asRecord(record.decision) ?? pickKnownKeys(record, DECISION_KEYS);
-  // A bare verdict string (e.g. "decision": "pass") still needs to end up as decision.verdict,
-  // even when the rest of the decision shape was recovered separately from flattened keys.
-  if (typeof record.decision === "string") {
-    decision = decision ? { ...decision, verdict: record.decision } : { verdict: record.decision };
+  for (const candidate of candidates) {
+    const shaped = shapeFromRecord(candidate);
+    if (shaped) return shaped;
+    // One more level: { output: { chair: envelope } }
+    for (const key of WRAPPER_KEYS) {
+      const deeper = asRecord(candidate[key]);
+      if (!deeper) continue;
+      const nested = shapeFromRecord(deeper);
+      if (nested) return nested;
+    }
   }
-  if (!fields || !decision) return null;
-  return { record, fields, decision };
+  return null;
+}
+
+/** Whether fields.biggestUnresolvedRisk appears in decision.unresolvedRisks (case/whitespace tolerant). */
+function unresolvedRiskCovers(biggest: string, risks: string[]): boolean {
+  const needle = normalizeForMatch(biggest);
+  if (needle.length < 8) return false;
+  return risks.some((risk) => {
+    const hay = normalizeForMatch(risk);
+    return hay.includes(needle) || needle.includes(hay);
+  });
 }
 
 function text(value: unknown): string {
@@ -208,6 +243,10 @@ function integer(value: unknown, min: number, max: number): number | null {
 }
 
 function stringList(value: unknown): string[] | null {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    return trimmed ? [trimmed] : null;
+  }
   if (!Array.isArray(value) || value.length === 0) return null;
   const items = value.map((item) => (typeof item === "string" ? item.trim() : ""));
   if (items.some((item) => !item)) return null;
@@ -558,7 +597,7 @@ export function normalizeChairPayload(
   if (!disagreements || !unresolvedRisks || !modelReasons || !modelSteps) {
     return fail("The Chair decision is incomplete.");
   }
-  if (!unresolvedRisks.some((risk) => risk.includes(biggestUnresolvedRisk) || biggestUnresolvedRisk.includes(risk))) {
+  if (!unresolvedRiskCovers(biggestUnresolvedRisk, unresolvedRisks)) {
     return fail("The biggest unresolved risk must appear in the structured decision.");
   }
   const labels = latestSpecialistLabels(run);
