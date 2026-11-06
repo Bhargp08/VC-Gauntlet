@@ -449,28 +449,27 @@ function normalize(request: RedTeamRequest, parsed: unknown): RedTeamResult | { 
     });
   }
 
-  const contradictionStatus = fields.contradictionStatus;
-  const agents = stringList(fields.contradictionAgents);
-  const contradictionSources = stringList(fields.contradictionSources);
-  const contradictionAnchors = stringList(fields.contradictionAnchors);
+  // The contradiction block is narrative only: the four challenge slots already carry the
+  // attributed claims, and no score, position, or verdict depends on this field. Only invented
+  // attribution fails the stage here: a source id that was never supplied, one agent named
+  // twice, or two agents whose assessments are the same claim. Casing, phrasing, and leftover
+  // slot arrays are normalised instead, because a formatting slip in this one field used to
+  // block the whole Red Team turn.
+  const contradictionStatus =
+    typeof fields.contradictionStatus === "string" ? fields.contradictionStatus.trim().toLowerCase() : "";
+  const agents = stringList(fields.contradictionAgents) ?? [];
+  const contradictionSources = stringList(fields.contradictionSources) ?? [];
+  const contradictionAnchors = stringList(fields.contradictionAnchors) ?? [];
   const explanation =
     typeof fields.contradictionExplanation === "string" ? fields.contradictionExplanation.trim() : "";
-  if (!agents || !contradictionSources || !contradictionAnchors || !explanation) {
-    return invalid("Contradiction output is incomplete.");
-  }
   let contradiction = "";
-  if (contradictionStatus === "none") {
-    if (agents.length !== 0 || contradictionSources.length !== 0 || contradictionAnchors.length !== 0) {
-      return invalid("A no-contradiction result cannot name opposing agents.");
-    }
-    if (!/no contradiction/i.test(explanation)) {
-      return invalid("If no contradiction exists, say so explicitly.");
-    }
-    contradiction = explanation;
-  } else if (contradictionStatus === "present") {
-    if (agents.length !== 2 || contradictionSources.length !== 2 || contradictionAnchors.length !== 2) {
-      return invalid("A contradiction must name exactly two supplied agents.");
-    }
+  if (
+    contradictionStatus === "present" &&
+    explanation &&
+    agents.length === 2 &&
+    contradictionSources.length === 2 &&
+    contradictionAnchors.length === 2
+  ) {
     const pair = [0, 1].map((index) => {
       const role = roleFrom(agents[index]);
       const cited = ids.get(contradictionSources[index]);
@@ -480,21 +479,34 @@ function normalize(request: RedTeamRequest, parsed: unknown): RedTeamResult | { 
       return invalid("A contradiction cites an assessment that was not supplied.");
     }
     if (pair[0].role === pair[1].role) return invalid("A contradiction needs two agents.");
-    if (pair.some((item) => !hasAnchor(blob(item.cited!), item.anchor))) {
-      return invalid("A contradiction must quote the supplied claims it opposes.");
-    }
     if (isNearIdentical(pair[0].cited!.text, pair[1].cited!.text)) {
       return invalid("A contradiction needs two assessments that actually differ, not the same claim from two roles.");
     }
-    // A claimed contradiction the vocabulary cannot confirm is recorded as a difference in
-    // position rather than failing the run: both anchors are already verified quotes from two
-    // distinct supplied agents, so nothing is invented either way, and this field only feeds
-    // the narrative. Failing here blocks the whole Red Team stage over a wording mismatch.
-    contradiction = opposes(pair[0].anchor, pair[1].anchor)
-      ? `${ROLE_LABEL[pair[0].role!]} and ${ROLE_LABEL[pair[1].role!]} disagree. ${ROLE_LABEL[pair[0].role!]} claims "${pair[0].anchor}" while ${ROLE_LABEL[pair[1].role!]} claims "${pair[1].anchor}". ${explanation}`
-      : `${ROLE_LABEL[pair[0].role!]} claims "${pair[0].anchor}" while ${ROLE_LABEL[pair[1].role!]} claims "${pair[1].anchor}". These are recorded as different positions rather than a direct contradiction. ${explanation}`;
+    const first = pair[0];
+    const second = pair[1];
+    const firstLabel = ROLE_LABEL[first.role!];
+    const secondLabel = ROLE_LABEL[second.role!];
+    // An anchor that cannot be traced back to the cited assessment is dropped rather than
+    // reproduced: the disagreement is still recorded, but no unverified quote is published.
+    const verified = pair.every((item) => hasAnchor(blob(item.cited!), item.anchor));
+    if (!verified) {
+      contradiction = `${firstLabel} and ${secondLabel} were reported as disagreeing. ${explanation} The quoted anchors could not be verified against the supplied assessments, so this record does not reproduce them.`;
+    } else if (opposes(first.anchor, second.anchor)) {
+      contradiction = `${firstLabel} and ${secondLabel} disagree. ${firstLabel} claims "${first.anchor}" while ${secondLabel} claims "${second.anchor}". ${explanation}`;
+    } else {
+      // A claimed contradiction the vocabulary cannot confirm is recorded as a difference in
+      // position: both anchors are verified quotes from two distinct supplied agents, so nothing
+      // is invented either way.
+      contradiction = `${firstLabel} claims "${first.anchor}" while ${secondLabel} claims "${second.anchor}". These are recorded as different positions rather than a direct contradiction. ${explanation}`;
+    }
+  } else if (contradictionStatus === "present") {
+    contradiction = explanation
+      ? `The Red Team recorded a disagreement it did not attribute to two supplied claims. ${explanation}`
+      : "The Red Team recorded no attributable contradiction in the supplied claims.";
+  } else if (explanation) {
+    contradiction = /no contradiction/i.test(explanation) ? explanation : `No contradiction was recorded. ${explanation}`;
   } else {
-    return invalid("contradictionStatus must be present or none.");
+    contradiction = "No contradiction was recorded in the supplied claims.";
   }
 
   // A statement or a question is accepted here: the prompt asks for statements, but a

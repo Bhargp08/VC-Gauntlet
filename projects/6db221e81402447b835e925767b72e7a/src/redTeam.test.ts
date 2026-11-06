@@ -328,6 +328,78 @@ describe("Red Team role", () => {
     expect(result.presentation).toContain("One side reports budgeted demand");
   });
 
+  it("accepts a contradiction status stated in another case or without the literal phrase", async () => {
+    const distinct = [
+      source("vc-7", "vc", "Enterprise buyers already budgeted for this category this quarter.", "MAYBE", 55),
+      source("cu-7", "customer", "Our team has no plan to purchase anything like this in the next year.", "unsure"),
+    ];
+    const raw = payload(
+      "Competitor and Engineer were not supplied, so this is not a complete committee review.",
+      baseFields({
+        missingAssessments: ["competitor", "engineer"],
+        reviewComplete: false,
+        contradictionStatus: "None",
+        contradictionExplanation: "Neither claim contradicts the other about the same fact.",
+      }),
+    );
+    const result = await generateRedTeamReview(request(distinct), client(raw), registry());
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.presentation).toContain("Neither claim contradicts the other");
+  });
+
+  it("accepts leftover contradiction arrays when the review records no contradiction", async () => {
+    const distinct = [
+      source("vc-8", "vc", "Enterprise buyers already budgeted for this category this quarter.", "MAYBE", 55),
+      source("cu-8", "customer", "Our team has no plan to purchase anything like this in the next year.", "unsure"),
+    ];
+    const raw = payload(
+      "Competitor and Engineer were not supplied, so this is not a complete committee review.",
+      baseFields({
+        missingAssessments: ["competitor", "engineer"],
+        reviewComplete: false,
+        contradictionStatus: "none",
+        contradictionAgents: ["vc", "customer"],
+        contradictionSources: ["vc-8", "cu-8"],
+        contradictionAnchors: ["enterprise buyers", "no plan to purchase"],
+        contradictionExplanation: "The two positions describe different buyers.",
+      }),
+    );
+    const result = await generateRedTeamReview(request(distinct), client(raw), registry());
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.presentation).toContain("No contradiction was recorded. The two positions describe different buyers.");
+  });
+
+  it("records an unverifiable contradiction without reproducing its quotes", async () => {
+    const distinct = [
+      source("vc-9", "vc", "Enterprise buyers already budgeted for this category this quarter.", "MAYBE", 55),
+      source("cu-9", "customer", "Our team has no plan to purchase anything like this in the next year.", "unsure"),
+    ];
+    const raw = payload(
+      "Competitor and Engineer were not supplied, so this is not a complete committee review.",
+      baseFields({
+        missingAssessments: ["competitor", "engineer"],
+        reviewComplete: false,
+        contradictionStatus: "present",
+        contradictionAgents: ["vc", "customer"],
+        contradictionSources: ["vc-9", "cu-9"],
+        contradictionAnchors: [
+          "small clinics will pay a premium subscription price",
+          "vendors cannot reproduce this workflow quickly",
+        ],
+        contradictionExplanation: "One side reports demand the other side never observes.",
+      }),
+    );
+    const result = await generateRedTeamReview(request(distinct), client(raw), registry());
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.presentation).toContain("could not be verified");
+    expect(result.presentation).toContain("One side reports demand the other side never observes.");
+    expect(result.presentation).not.toContain("small clinics will pay a premium");
+    expect(JSON.parse(result.raw).fields.contradiction).not.toContain("small clinics will pay a premium");
+  });
+
   it("accepts a challenge anchor that paraphrases the cited claim instead of quoting it verbatim", async () => {
     const sources = [
       source(
