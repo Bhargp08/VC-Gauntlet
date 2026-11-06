@@ -13,9 +13,10 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
-it("binds localhost unless Railway or HOST asks for a public interface", () => {
+it("binds localhost unless Render or HOST asks for a public interface", () => {
   expect(listenHost({})).toBe("127.0.0.1");
-  expect(listenHost({ RAILWAY_ENVIRONMENT: "production" })).toBe("0.0.0.0");
+  expect(listenHost({ RENDER: "true" })).toBe("0.0.0.0");
+  expect(listenHost({ RENDER_SERVICE_ID: "srv-abc123" })).toBe("0.0.0.0");
   expect(listenHost({ HOST: "0.0.0.0" })).toBe("0.0.0.0");
 });
 

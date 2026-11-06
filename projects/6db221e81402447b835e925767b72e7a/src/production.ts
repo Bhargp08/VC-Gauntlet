@@ -36,7 +36,8 @@ export function createApplication(clientDirectory: string) {
 export function listenHost(env: NodeJS.ProcessEnv = process.env): string {
   const configured = env.HOST?.trim();
   if (configured) return configured;
-  return env.RAILWAY_ENVIRONMENT ? "0.0.0.0" : "127.0.0.1";
+  const hosted = env.RENDER?.trim() || env.RENDER_SERVICE_ID?.trim();
+  return hosted ? "0.0.0.0" : "127.0.0.1";
 }
 
 if (process.env.GAUNTLET_START_SERVER === "1") {

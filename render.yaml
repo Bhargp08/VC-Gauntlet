@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: venture-gauntlet
+    runtime: docker
+    plan: free
+    region: oregon
+    # The app lives in a subdirectory of this repository.
+    rootDir: projects/6db221e81402447b835e925767b72e7a
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/provider-status
+    autoDeployTrigger: commit
+    envVars:
+      - key: OPENAI_API_KEY
+        sync: false
