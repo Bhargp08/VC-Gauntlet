@@ -60,6 +60,27 @@ const ROLE_LABEL: Record<string, string> = {
   founder: "founder",
 };
 
+// Keys that belong under fields/decision. Used to recover a payload the model flattened onto
+// the wrong level, or nested one level deeper than asked, instead of rejecting the whole turn.
+const FIELD_KEYS = new Set([
+  "displayVerdict", "confidence", "demand", "demandReason", "buildability", "buildabilityReason",
+  "fundability", "fundabilityReason", "defensibility", "defensibilityReason", "brutalSummary",
+  "strongestEvidence", "strongestArgument", "outweighedArgument", "weakestAssumption",
+  "biggestUnresolvedRisk", "whatChanged", "evidenceWeighting", "finalNote", "killRisks",
+  "debateChanged", "changeSource", "changeExcerpt", "concessionsCited", "testParticipant",
+  "testAction", "testObservable", "testSuccess", "testFailure", "testDays", "mvpWorkflow",
+  "mvpManual", "mvpMustWork", "mvpHours", "doNotBuild", "fatalObjection", "disconfirmation",
+  "goPain", "goBuildable", "goSwitch", "goRevenue", "goCompetition", "pivotDimension",
+  "pivotDirection", "formattedVerdict",
+]);
+
+const DECISION_KEYS = new Set([
+  "verdict", "decisiveReasons", "disagreements", "unresolvedRisks", "nextSteps", "pivotDirection",
+]);
+
+// Names the model has used in practice to wrap the whole response one level deeper than asked.
+const WRAPPER_KEYS = ["chair", "verdict", "output", "response", "result", "payload"];
+
 export const CHAIR_INSTRUCTIONS = `You are the Investment Committee Chair for VC Gauntlet. You are the final decision-maker: disciplined, clear, and decisive. You are not another debater and you do not add a fifth opinion. You evaluate the full debate and decide what the founder should do next. You care about evidence quality, not loud opinions.
 
 Use these exact keys inside fields: displayVerdict, confidence, demand, demandReason, buildability, buildabilityReason, fundability, fundabilityReason, defensibility, defensibilityReason, brutalSummary, strongestEvidence, strongestArgument, outweighedArgument, weakestAssumption, biggestUnresolvedRisk, whatChanged, evidenceWeighting, finalNote, killRisks, debateChanged, changeSource, concessionsCited, testParticipant, testAction, testObservable, testSuccess, testFailure, testDays, mvpWorkflow, mvpManual, mvpMustWork, mvpHours, doNotBuild. Reasons and narrative fields are nonempty explanatory strings. Use changeExcerpt when debateChanged is true. For GO also include explanatory strings goPain, goBuildable, goSwitch, goRevenue, goCompetition. For PIVOT include pivotDimension and pivotDirection in fields and the same pivotDirection in decision; finalNote must include that exact direction. Omit pivotDirection for other verdicts. For KILL include fatalObjection and tell the founder to stop or do not build in finalNote; omit disconfirmation unless a bounded prototype is justified. Do not provide formattedVerdict: the adapter renders it. decision must include verdict and nonempty string arrays decisiveReasons, disagreements, unresolvedRisks, nextSteps. Include biggestUnresolvedRisk in decision.unresolvedRisks and name the disagreeing specialists in decision.disagreements.
@@ -131,6 +152,50 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return value as Record<string, unknown>;
 }
 
+function pickKnownKeys(source: Record<string, unknown>, known: Set<string>): Record<string, unknown> | null {
+  const picked: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(source)) {
+    if (known.has(key)) picked[key] = value;
+  }
+  return Object.keys(picked).length > 0 ? picked : null;
+}
+
+/**
+ * Recovers the envelope record, fields, and decision from a payload that answered the required
+ * shape in a way the model actually produces in practice: everything nested one level deeper
+ * under a wrapper key such as "chair" or "verdict", fields.* flattened onto the top-level record
+ * instead of nested, decision.* flattened the same way, or decision supplied as a bare verdict
+ * string. Nothing here invents content: every field still has to pass its own check below, and a
+ * response that truly lacks the required data still fails there.
+ */
+function extractChairShape(
+  parsed: unknown,
+): { record: Record<string, unknown>; fields: Record<string, unknown>; decision: Record<string, unknown> } | null {
+  const top = asRecord(parsed);
+  if (!top) return null;
+
+  let record = top;
+  if (!("fields" in top) && !("summary" in top) && !("decision" in top)) {
+    for (const key of WRAPPER_KEYS) {
+      const inner = asRecord(top[key]);
+      if (inner) {
+        record = inner;
+        break;
+      }
+    }
+  }
+
+  const fields = asRecord(record.fields) ?? pickKnownKeys(record, FIELD_KEYS);
+  let decision = asRecord(record.decision) ?? pickKnownKeys(record, DECISION_KEYS);
+  // A bare verdict string (e.g. "decision": "pass") still needs to end up as decision.verdict,
+  // even when the rest of the decision shape was recovered separately from flattened keys.
+  if (typeof record.decision === "string") {
+    decision = decision ? { ...decision, verdict: record.decision } : { verdict: record.decision };
+  }
+  if (!fields || !decision) return null;
+  return { record, fields, decision };
+}
+
 function text(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
@@ -151,6 +216,23 @@ function stringList(value: unknown): string[] | null {
 
 function blindAverage(value: string): boolean {
   return /\baverage[ds]?\b/i.test(value) && !/did not average|not an average|without averaging/i.test(value);
+}
+
+/**
+ * Whether "conceded" is used to attribute a concession to one of the named specialists, as
+ * opposed to ordinary prose (e.g. "despite points conceded in earlier rounds" or "the committee
+ * conceded this is a narrow wedge"). Only an attributed concession is a claim about the
+ * transcript, so only that case requires concessionsCited to back it up.
+ */
+function concessionAttributedToRole(value: string): boolean {
+  const roleNames = Object.values(ROLE_LABEL).map((label) => label.toLowerCase());
+  return value
+    .split(/(?<=[.!?])\s+/)
+    .some((sentence) => {
+      if (!/\bconceded\b/i.test(sentence)) return false;
+      const lower = sentence.toLowerCase();
+      return roleNames.some((name) => lower.includes(name));
+    });
 }
 
 function founderMessages(run: DebateRun): DebateMessage[] {
@@ -288,14 +370,13 @@ export function normalizeChairPayload(
   } catch {
     return fail("The model response was not valid JSON.");
   }
-  const record = asRecord(parsed);
-  if (!record) return fail("The model response must be a JSON object.");
+  if (!asRecord(parsed)) return fail("The model response must be a JSON object.");
+  const shape = extractChairShape(parsed);
+  if (!shape) return fail("The Chair response is missing structured fields.");
+  const { record, fields, decision } = shape;
   if ("citations" in record || "sources" in record) {
     return fail("Generated citations are not accepted.");
   }
-  const fields = asRecord(record.fields);
-  const decision = asRecord(record.decision);
-  if (!fields || !decision) return fail("The Chair response is missing structured fields.");
 
   const displayText = text(fields.displayVerdict);
   if (!(DISPLAY_VERDICTS as readonly string[]).includes(displayText)) {
@@ -382,7 +463,7 @@ export function normalizeChairPayload(
       return fail("Debate-change reasoning must quote a supplied contribution.");
     }
   }
-  if (/conceded/i.test(whatChanged) && !Array.isArray(fields.concessionsCited)) {
+  if (concessionAttributedToRole(whatChanged) && !Array.isArray(fields.concessionsCited)) {
     return fail("The Chair invented a concession.");
   }
   if (Array.isArray(fields.concessionsCited)) {
