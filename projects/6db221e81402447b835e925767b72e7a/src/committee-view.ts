@@ -1,5 +1,6 @@
 import type { ChairDecision, Claim, RoleEnvelope, RoleId, SpecialistRole } from "./contract";
-import { isSpecialist, SPECIALIST_SCORE_SPECS } from "./contract";
+import { boundedScore, isSpecialist, SPECIALIST_SCORE_SPECS } from "./contract";
+import { ledgerEntryRecovered, ledgerFor } from "./debate";
 import type { DebateFailure, DebateMessage, DebateRun, Phase } from "./debate";
 
 type AgentMeta = {
@@ -52,9 +53,22 @@ export type WhyView = {
   changes: string[];
 };
 
+/** A priced Red Team deduction, for display next to the agent's score. */
+export type LedgerEntryView = {
+  id: string;
+  flawType: string;
+  points: number;
+  anchor: string;
+  recovered: boolean;
+};
+
 export type AgentView = AgentMeta & {
   initialScore: number | null;
   finalScore: number | null;
+  /** opening minus all priced deductions, before any rebuttal recovers them. Null with no ledger entries. */
+  provisionalScore: number | null;
+  /** Empty when the Red Team priced no deduction against this agent. */
+  ledgerEntries: LedgerEntryView[];
   scale: number;
   initialPosition: string | null;
   finalPosition: string | null;
@@ -354,10 +368,22 @@ function specialist(run: DebateRun, id: SpecialistRole): AgentView {
   const complete = rebuttalExpected ? Boolean(rebuttal) : Boolean(opening);
   const openingReason = textValue(opening?.fields.report) ?? textValue(opening?.rationale);
   const phrase = sentenceFor(opening) ?? opening?.positionLabel ?? null;
+  const ledgerEntriesForRole = ledgerFor(run, id);
+  const ledgerEntries: LedgerEntryView[] = ledgerEntriesForRole.map((entry) => ({
+    id: entry.id,
+    flawType: entry.flawType,
+    points: entry.points,
+    anchor: entry.anchor,
+    recovered: ledgerEntryRecovered(run, entry),
+  }));
+  const provisionalScore =
+    ledgerEntriesForRole.length > 0 ? boundedScore(initialScore, ledgerEntriesForRole) : null;
   return {
     ...byId[id],
     initialScore,
     finalScore,
+    provisionalScore,
+    ledgerEntries,
     scale: source.max,
     initialPosition: opening?.positionLabel ?? null,
     finalPosition: rebuttal?.positionLabel ?? null,
@@ -556,6 +582,8 @@ export function toCommitteeView(run: DebateRun | null): CommitteeView {
       ...byId.red_team,
       initialScore: null,
       finalScore: null,
+      provisionalScore: null,
+      ledgerEntries: [],
       scale: 0,
       initialPosition: redComplete ? envelope(active, "red_team", "challenge")?.positionLabel ?? null : null,
       finalPosition: null,
@@ -573,6 +601,8 @@ export function toCommitteeView(run: DebateRun | null): CommitteeView {
       ...byId.chair,
       initialScore: null,
       finalScore: null,
+      provisionalScore: null,
+      ledgerEntries: [],
       scale: 0,
       initialPosition: decision ? decision.verdict.toUpperCase() : null,
       finalPosition: decision ? decision.verdict.toUpperCase() : null,

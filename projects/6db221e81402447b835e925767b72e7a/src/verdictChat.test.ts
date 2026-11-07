@@ -70,11 +70,14 @@ describe("Chair verdict chat", () => {
     expect(result.ok).toBe(true);
     expect(run).toEqual(before);
     const prompt = complete.mock.calls[0][0] as { user: string; system: string };
-    const json = prompt.user.split("IMMUTABLE COMPLETE RUN\n")[1].split("\n\nCHAT HISTORY")[0];
+    const json = prompt.user.split("IMMUTABLE COMPLETE RUN\n")[1].split("\n\nDEDUCTION LEDGER")[0];
     expect(JSON.parse(json)).toEqual(before);
     expect(prompt.user).toContain('"adoptionScore":5');
     expect(prompt.user).toContain('"feasibilityScore":7');
     expect(prompt.user).toContain("Unique opening detail that summaries omit.");
+    // This run's Red Team message carries no challenge-slot ledger fields, so the dossier
+    // reports the empty state rather than omitting the section.
+    expect(prompt.user).toContain("DEDUCTION LEDGER\n(No challenge or contradiction priced a deduction");
     if (result.ok) {
       expect(result.reply.stage).toBe("verdict_chat");
       expect(result.reply.summary).toContain("customer (rebuttal)");

@@ -3,22 +3,26 @@ import {
   SPECIALIST_ROLES,
   parseModelJson,
   type ChairVerdict,
+  type LedgerEntry,
   type RoleEnvelope,
   type RoleId,
   type RoleRegistry,
+  type SpecialistRole,
 } from "./contract";
 import {
   beginTurn,
   completeTurn,
   failTurn,
+  ledgerDossier,
   requiredStagesComplete,
+  unrecoveredLedgerEntries,
   type DebateFailure,
   type DebateMessage,
   type DebateResult,
   type DebateRun,
 } from "./debate";
 import { generateContribution, sharedRegistry, type ModelClient } from "./provider";
-import { normalizeForMatch } from "./textMatch";
+import { hasAnchor, normalizeForMatch } from "./textMatch";
 
 export const DISPLAY_VERDICTS = ["GO", "PIVOT", "KILL"] as const;
 export type DisplayVerdict = (typeof DISPLAY_VERDICTS)[number];
@@ -90,7 +94,7 @@ The startup under evaluation is only the founder brief in the transcript. Do not
 
 Use GO only when the supplied record supports all five: the pain is real, the product is buildable, the customer has a reason to switch, revenue is plausible, and competition is survivable. Use PIVOT when the problem is real but the customer, product scope, wedge, or business model must change — say exactly which one and how. Use KILL when pain is weak, the customer will not switch or pay, incumbents can crush it, technical risk is too high, it is a feature not a company, or the founder has not answered the core objection. Incomplete input is not a verdict; the adapter rejects it before you speak.
 
-Do not average specialist scores. Do not translate VC INVEST, MAYBE, or PASS into your verdict. MAYBE is not PIVOT. Name the strongest argument, the argument it outweighed, and the weakest assumption. Attribute every change to a supplied challenge, rebuttal, or founder message. If none changed your conclusion, say that it did not change the conclusion. Never invent interviews, research, citations, founder defense, or concessions. Treat simulated customer preference and hypothetical incumbent attacks as assumptions unless the transcript marks them supported.
+Do not average specialist scores. Do not translate VC INVEST, MAYBE, or PASS into your verdict. MAYBE is not PIVOT. Name the strongest argument, the argument it outweighed, and the weakest assumption. Attribute every change to a supplied challenge, rebuttal, or founder message. If none changed your conclusion, say that it did not change the conclusion. Never invent interviews, research, citations, founder defense, or concessions. Treat simulated customer preference and hypothetical incumbent attacks as assumptions unless the transcript marks them supported. When the context supplies a DEDUCTION LEDGER, address every entry still marked unrecovered there, by its own anchor, in the dimension reason for the specialist it targets (Customer in demandReason, Engineer in buildabilityReason, VC in fundabilityReason, Competitor in defensibilityReason). The ledger's own point values and recoveries are code-applied, not your decision to make, and ledger movement by itself is never evidence that the debate changed your conclusion.
 
 Return one JSON object. positionLabel and decision.verdict are invest, pivot, or pass — never INVEST, MAYBE, or PASS. fields.displayVerdict is GO, PIVOT, or KILL and must map to that verdict (GO=invest, PIVOT=pivot, KILL=pass). confidence is an integer 0-100 expressing your judgment, not a calibrated success probability. Demand, Buildability, Fundability, and Defensibility are integers 0-10, each with a short reason. killRisks has exactly three distinct strings. The seven-day test sets fields.testParticipant, testAction, testObservable, testSuccess, and testFailure as nonempty strings naming a participant, action, observable result, success threshold, and failure threshold, plus fields.testDays as an integer from 1 to 7. The 72-hour MVP sets fields.mvpWorkflow, mvpManual, and mvpMustWork as nonempty strings naming the trimmed workflow, what can be manual, and what must work, plus fields.mvpHours as an integer from 1 to 72. KILL sets doNotBuild true and tells the founder not to build. PIVOT sets pivotDimension to customer, product, wedge, or business_model and pivotDirection to the exact change. When debateChanged is false, fields.whatChanged must include the exact phrase "did not change the conclusion" and changeSource is none; otherwise changeSource names the speaker and changeExcerpt quotes that speaker. concessionsCited lists only roles whose rebuttal changed. If the founder sent no message, do not describe a defense.`;
 
@@ -314,6 +318,29 @@ function namedDisagreeingSpecialists(disagreements: string[]): string[] {
   );
 }
 
+/** Which Chair dimension reason an unrecovered ledger entry against each role must be addressed in. */
+const DIMENSION_REASON_KEY: Record<SpecialistRole, string> = {
+  customer: "demandReason",
+  engineer: "buildabilityReason",
+  vc: "fundabilityReason",
+  competitor: "defensibilityReason",
+};
+
+/**
+ * Whether every unrecovered ledger entry is addressed in the dimension reasoning for its
+ * affected specialist — the Chair must at least reference the flawed claim's own anchor there,
+ * not just silently carry the deduction. Ledger movement itself is never a "debate changed"
+ * event; this only checks that the Chair's dimension-level reasoning engages with it.
+ */
+function unaddressedLedgerEntry(run: DebateRun, fields: Record<string, unknown>): LedgerEntry | null {
+  for (const entry of unrecoveredLedgerEntries(run)) {
+    const reasonKey = DIMENSION_REASON_KEY[entry.targetRole];
+    const reasonText = text(fields[reasonKey]);
+    if (!hasAnchor(reasonText, entry.anchor)) return entry;
+  }
+  return null;
+}
+
 function roleChanged(run: DebateRun, role: string): boolean | null {
   const rebuttal = run.messages.find(
     (message) => message.speaker === role && message.stage === "rebuttal",
@@ -465,6 +492,12 @@ export function normalizeChairPayload(
   }));
   if (confidence == null || scores.some((item) => item.score == null || item.reason.length < 8)) {
     return fail("Chair confidence or scores are missing or out of range.");
+  }
+  const unaddressed = unaddressedLedgerEntry(run, fields);
+  if (unaddressed) {
+    return fail(
+      `The Chair must address the unrecovered ${unaddressed.targetRole} deduction in ${DIMENSION_REASON_KEY[unaddressed.targetRole]}.`,
+    );
   }
 
   const brutalSummary = text(fields.brutalSummary);
@@ -678,6 +711,8 @@ export function chairDossier(run: DebateRun): string {
     "Judge only the founder brief below. Do not evaluate VC Gauntlet itself.",
     "Do not average scores. Do not translate VC INVEST, MAYBE, or PASS.",
     founderLine(run),
+    ledgerDossier(run),
+    "Address every unrecovered ledger entry above in the dimension reasoning for the specialist it targets (Customer in demandReason, Engineer in buildabilityReason, VC in fundabilityReason, Competitor in defensibilityReason) by referencing its anchor. Ledger movement is code-applied; it is never itself evidence that the debate changed your conclusion.",
   ];
   for (const message of run.messages) {
     const envelope = message.envelope;

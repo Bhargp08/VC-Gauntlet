@@ -301,4 +301,49 @@ describe("committee view adapter", () => {
     expect(view.confidence).toBeNull();
     expect(view.agents.find((agent) => agent.id === "red_team")?.status).toBe("failed");
   });
+
+  it("shows opening, provisional, and final scores for a ledger-priced specialist", () => {
+    const idx = 0; // "vc" is first in SPECIALIST_ROLES
+    const unavailable4 = ["unavailable", "unavailable", "unavailable", "unavailable"];
+    const at = (value: string) => unavailable4.map((v, i) => (i === idx ? value : v));
+    const challenge = envelope("red_team", "challenge", {
+      targetedRoles: ["vc"],
+      questions: ["Which market claim is evidenced?"],
+      challengeStatus: at("substantive"),
+      challengeTarget: ["vc", "customer", "competitor", "engineer"],
+      challengeSource: at("vc-source"),
+      challengeClaim: at("claim text"),
+      challengeAnchor: at("the total market figure"),
+      challengeWhy: at("No source backs this specific number at all."),
+      challengeMust: at("A sourced estimate must survive direct scrutiny."),
+      challengeUnavailable: at("unavailable"),
+      challengeFlawType: at("mislabeled_evidence"),
+      challengeSupportsScore: at("true"),
+      contradictionStatus: "none",
+      contradictionAgents: [],
+      contradictionSources: [],
+      contradictionAnchors: [],
+      contradictionExplanation: "There is no contradiction in the supplied claims.",
+    });
+    const opening = envelope("vc", "assessment", { score: 60, investmentPosition: "MAYBE" }, { positionLabel: "MAYBE" });
+    const rebuttal = envelope("vc", "rebuttal", { score: 35, investmentPosition: "MAYBE" }, { positionLabel: "MAYBE", changed: true });
+    const view = toCommitteeView(run({
+      phase: "complete",
+      messages: [
+        { id: "vc-assessment", speaker: "vc", stage: "assessment", body: "x", envelope: opening, createdAt: "2026-01-01T00:00:00.000Z" },
+        { id: "red-team-challenge", speaker: "red_team", stage: "challenge", body: "x", envelope: challenge, createdAt: "2026-01-01T00:01:00.000Z" },
+        { id: "vc-rebuttal", speaker: "vc", stage: "rebuttal", body: "x", envelope: rebuttal, createdAt: "2026-01-01T00:02:00.000Z" },
+      ],
+    }));
+    const vc = view.specialists.find((agent) => agent.id === "vc")!;
+    expect(vc.initialScore).toBe(60);
+    expect(vc.provisionalScore).toBe(35); // 60 - 25 (mislabeled_evidence)
+    expect(vc.finalScore).toBe(35);
+    expect(vc.ledgerEntries).toEqual([
+      { id: "vc:challenge", flawType: "mislabeled_evidence", points: 25, anchor: "the total market figure", recovered: false },
+    ]);
+    const customer = view.specialists.find((agent) => agent.id === "customer")!;
+    expect(customer.provisionalScore).toBeNull();
+    expect(customer.ledgerEntries).toEqual([]);
+  });
 });
