@@ -170,8 +170,9 @@ export async function loadCompany(client: SecClient, cik: string, events: Filing
   return { cik, name: data.name, sic: String(data.sic), history, events: events.map(f => all.get(f.accession)!), fetchedAt: response.fetchedAt };
 }
 
-export interface Counts { filings: Record<string, number>; classified: Record<string, number>; skipped: Record<string, number>; matched: Record<string, number>; ambiguous: number; created: number; updated: number; conflicts: number; yearCollisions: number; }
-export const newCounts = (): Counts => ({ filings: { '8-K 1.03': 0, '25': 0, '25-NSE': 0 }, classified: { closed: 0, acquired: 0, skipped: 0 }, skipped: {}, matched: { external_id: 0, formd_cik: 0, name: 0 }, ambiguous: 0, created: 0, updated: 0, conflicts: 0, yearCollisions: 0 });
+export interface Counts { filings: Record<string, number>; classified: Record<string, number>; skipped: Record<string, number>; matched: Record<string, number>; ambiguous: number; created: number; updated: number; conflicts: number; yearCollisions: number; fetchFailures: number; }
+export const newCounts = (): Counts => ({ filings: { '8-K 1.03': 0, '25': 0, '25-NSE': 0 }, classified: { closed: 0, acquired: 0, skipped: 0 }, skipped: {}, matched: { external_id: 0, formd_cik: 0, name: 0 }, ambiguous: 0, created: 0, updated: 0, conflicts: 0, yearCollisions: 0, fetchFailures: 0 });
+export const isReportedFetchFailure = (error: unknown) => /^(?:SEC HTTP \d+|EDGAR |Incomplete EDGAR)/.test(error instanceof Error ? error.message : String(error));
 const increment = (counts: Record<string, number>, reason: string) => { counts[reason] = (counts[reason] ?? 0) + 1; };
 interface CompanyRow { id: string; name_normalized: string; founded_year: number | null; dissolved_year: number | null; status: string; status_source: string | null; company_scale: string; [key: string]: unknown; }
 export function ingestCompanies(db: DatabaseSync, evidence: CompanyEvidence[], counts = newCounts(), log = console.log): Counts {
@@ -228,6 +229,35 @@ export function ingestCompanies(db: DatabaseSync, evidence: CompanyEvidence[], c
   return counts;
 }
 
+/** One company at a time. Completed CIKs are skipped from company-status.json; a fetch failure does not roll back earlier commits. */
+export async function ingestGrouped(db: DatabaseSync, groups: Iterable<[string, Filing[]]>, load: (cik: string, events: Filing[]) => Promise<CompanyEvidence>, cacheDir: string, counts = newCounts(), log = console.log): Promise<Counts> {
+  await mkdir(cacheDir, { recursive: true });
+  const path = resolve(cacheDir, 'company-status.json');
+  let status: Record<string, { status: string; error?: string }> = {};
+  try {
+    const parsed = JSON.parse(await readFile(path, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('EDGAR company-status.json is unreadable');
+    status = parsed;
+  } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  const save = async () => { const temporary = `${path}.${process.pid}.tmp`; await writeFile(temporary, JSON.stringify(status)); await rename(temporary, path); };
+  for (const [cik, events] of groups) {
+    if (status[cik]?.status === 'done') continue;
+    try {
+      ingestCompanies(db, [await load(cik, events)], counts, log);
+      status[cik] = { status: 'done' };
+      await save();
+    } catch (error) {
+      if (!isReportedFetchFailure(error)) throw error;
+      const message = error instanceof Error ? error.message : String(error);
+      counts.fetchFailures++;
+      status[cik] = { status: 'failed', error: message };
+      await save();
+      log(JSON.stringify({ reason: 'fetch_failed', cik, error: message }));
+    }
+  }
+  return counts;
+}
+
 export async function main(args = process.argv.slice(2)): Promise<void> {
   const userAgent = process.env.SEC_USER_AGENT ?? '';
   if (!userAgent.trim()) throw new Error('SEC_USER_AGENT is required (organization and contact email).');
@@ -246,7 +276,8 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
   await access(dbPath).catch(() => { throw new Error(`Database not found: ${dbPath}; initialize it from schema.sql first.`); });
   const check = new DatabaseSync(dbPath);
   try { check.exec('PRAGMA foreign_keys = ON;'); check.prepare('SELECT id FROM companies LIMIT 0').all(); } finally { check.close(); }
-  const client = new SecClient(userAgent, options.cache, refresh);
+  const cacheDir = options.cache ?? resolve(ROOT, 'raw/edgar_public');
+  const client = new SecClient(userAgent, cacheDir, refresh);
   const filings = await searchBankruptcies(client, start, end);
   for (let year = Number(start.slice(0,4)); year <= Number(end.slice(0,4)); year++) {
     for (let quarter=1; quarter<=4; quarter++) {
@@ -260,9 +291,12 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
   const grouped = new Map<string,Filing[]>();
   for (const f of filings) { increment(counts.filings, f.form === '8-K' ? '8-K 1.03' : f.form); const list = grouped.get(f.cik) ?? []; list.push(f); grouped.set(f.cik,list); }
   console.log(JSON.stringify({ discovered: counts.filings, companies: grouped.size }));
-  const evidence: CompanyEvidence[] = [];
-  for (const [cik, events] of grouped) evidence.push(await loadCompany(client, cik, events, asOf));
   const db = new DatabaseSync(dbPath);
-  try { console.log(JSON.stringify(ingestCompanies(db, evidence, counts), null, 2)); } finally { db.close(); }
+  try {
+    db.exec('PRAGMA foreign_keys = ON;');
+    await ingestGrouped(db, grouped, (cik, events) => loadCompany(client, cik, events, asOf), cacheDir, counts);
+    console.log(JSON.stringify(counts, null, 2));
+  } finally { db.close(); }
+  if (counts.fetchFailures) throw new Error(`${counts.fetchFailures} EDGAR company fetches failed after retries; completed companies stay committed and cached responses are kept`);
 }
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) main().catch(error => { console.error(error.message); process.exitCode=1; });

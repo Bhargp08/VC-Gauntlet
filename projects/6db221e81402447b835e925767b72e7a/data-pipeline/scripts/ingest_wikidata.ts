@@ -29,11 +29,13 @@ export type Counts = {
   failedBatches: number; entitiesFetched: number; uniqueQids: number; matchedByQid: number;
   matchedByNameYear: number; created: number; updated: number; statusSetClosed: number;
   statusConflicts: number; skips: Record<string, number>;
+  dispositions: { unavailable: number; redirect: number; nonApplicable: number; recovered: number; unresolved: number };
 };
 export function newCounts(): Counts {
   return { classesScanned: 0, classesExcluded: 0, queriesIssued: 0, queriesRetried: 0,
     failedBatches: 0, entitiesFetched: 0, uniqueQids: 0, matchedByQid: 0,
-    matchedByNameYear: 0, created: 0, updated: 0, statusSetClosed: 0, statusConflicts: 0, skips: {} };
+    matchedByNameYear: 0, created: 0, updated: 0, statusSetClosed: 0, statusConflicts: 0, skips: {},
+    dispositions: { unavailable: 0, redirect: 0, nonApplicable: 0, recovered: 0, unresolved: 0 } };
 }
 function skip(counts: Counts, reason: string) { counts.skips[reason] = (counts.skips[reason] ?? 0) + 1; }
 function qid(uri: string): string {
@@ -221,8 +223,70 @@ export function writeEntity(db: DatabaseSync, id: string, facts: Company, counts
   } catch (error) { db.exec('ROLLBACK'); Object.assign(counts, before); throw error; }
 }
 
+type Claim = { rank?: string; mainsnak?: { snaktype?: string; datavalue?: { value?: { time?: string; precision?: number; id?: string } } } };
+export type WikidataEntity = { id?: string; missing?: string; redirects?: { to?: string }; labels?: { en?: { value?: string } }; claims?: Record<string, Claim[]> };
+export type Explanation =
+  | { disposition: 'unavailable' }
+  | { disposition: 'redirect'; target: string }
+  | { disposition: 'present'; rows: Binding[] }
+  | { disposition: 'unresolved'; error: string };
+
+function selectedClaims(claims: Record<string, Claim[]> | undefined, prop: string): Claim[] {
+  const all = claims?.[prop] ?? [];
+  const preferred = all.filter(claim => claim.rank === 'preferred');
+  return preferred.length ? preferred : all.filter(claim => claim.rank !== 'deprecated');
+}
+
+/** Official entity JSON, not guessed values. somevalue inception produces no year. */
+export function rowsFromEntity(id: string, entity: WikidataEntity): Binding[] {
+  const row: Binding = { c: { value: `http://www.wikidata.org/entity/${id}` } };
+  const label = entity.labels?.en?.value?.trim();
+  if (label) row.name = { value: label };
+  const classes = selectedClaims(entity.claims, 'P31').map(claim => claim.mainsnak?.datavalue?.value?.id).filter((value): value is string => Boolean(value));
+  row.excluded = { value: classes.some(value => EXCLUDED_CLASSES.includes(value)) ? 'true' : 'false' };
+  const inception = selectedClaims(entity.claims, 'P571').find(claim => claim.mainsnak?.snaktype === 'value' && claim.mainsnak.datavalue?.value?.time && Number(claim.mainsnak.datavalue.value.precision) >= 9);
+  if (inception?.mainsnak?.datavalue?.value?.time) {
+    row.inception = { value: inception.mainsnak.datavalue.value.time };
+    row.precision = { value: String(inception.mainsnak.datavalue.value.precision) };
+  }
+  return [row];
+}
+
+export function dispositionFromEntity(id: string, entity: WikidataEntity): Explanation {
+  if (entity.missing !== undefined) return { disposition: 'unavailable' };
+  if (entity.redirects?.to && entity.redirects.to !== id) return { disposition: 'redirect', target: entity.redirects.to };
+  if (entity.id && entity.id !== id) return { disposition: 'redirect', target: entity.id };
+  return { disposition: 'present', rows: rowsFromEntity(id, entity) };
+}
+
+export async function explainAbsentEntity(id: string, request: typeof fetch, userAgent: string, sleep: (ms: number) => Promise<unknown> = delay): Promise<Explanation> {
+  const url = `https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${encodeURIComponent(id)}&props=info|labels|claims&languages=en&redirects=no&format=json`;
+  let last = 'Wikidata entity lookup failed';
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      const response = await request(url, { headers: { 'User-Agent': userAgent, Accept: 'application/json' }, signal: AbortSignal.timeout(55_000) });
+      if (!response.ok) {
+        last = `Wikidata entity HTTP ${response.status}`;
+        await response.body?.cancel();
+        if (response.status === 404) return { disposition: 'unavailable' };
+        if (response.status !== 429 && response.status < 500) return { disposition: 'unresolved', error: last };
+        throw new Error(last);
+      }
+      const data = await response.json() as { entities?: Record<string, WikidataEntity> };
+      const entity = data.entities?.[id];
+      if (!entity) return { disposition: 'unresolved', error: `Wikidata entity response omitted ${id}` };
+      return dispositionFromEntity(id, entity);
+    } catch (error) {
+      last = error instanceof Error ? error.message : String(error);
+      if (attempt === 3) return { disposition: 'unresolved', error: last };
+      await sleep(1000 * 2 ** attempt);
+    }
+  }
+  return { disposition: 'unresolved', error: last };
+}
+
 type Options = { userAgent?: string; dbPath?: string; request?: typeof fetch; sleep?: (ms: number) => Promise<unknown>;
-  log?: Logger; now?: string; pageSize?: number; classBatchSize?: number; detailBatchSize?: number };
+  log?: Logger; now?: string; pageSize?: number; classBatchSize?: number; detailBatchSize?: number; qids?: string[] };
 export async function main(options: Options = {}): Promise<Counts> {
   const counts = newCounts();
   const log = options.log ?? console.log;
@@ -236,17 +300,49 @@ export async function main(options: Options = {}): Promise<Counts> {
   const failed = (batch: string, error: unknown) => {
     counts.failedBatches++; log(`Failed batch ${batch}: ${error instanceof Error ? error.message : String(error)}`);
   };
+  if (options.qids) for (const id of options.qids) if (!/^Q[1-9]\d*$/.test(id)) throw new Error(`Invalid QID ${id}`);
   try {
-    const classes = [...new Set((await query('SELECT DISTINCT ?k WHERE { ?k wdt:P279* wd:Q4830453 }')).map(r => qid(r.k.value)))].sort();
-    const excluded = new Set((await query(`SELECT DISTINCT ?k WHERE { VALUES ?root { ${values(EXCLUDED_CLASSES)} } ?k wdt:P279* ?root }`)).map(r => qid(r.k.value)));
-    const included = classes.filter(id => !excluded.has(id));
-    counts.classesExcluded = classes.length - included.length;
-    counts.classesScanned = included.length;
     const dbPath = options.dbPath ?? resolve(pipeline, 'outcomes.db');
     const missing = !existsSync(dbPath);
     db = new DatabaseSync(dbPath);
     db.exec('PRAGMA foreign_keys = ON');
     if (missing) db.exec(readFileSync(resolve(pipeline, 'schema.sql'), 'utf8'));
+    const request = options.request ?? fetch;
+    const userAgent = options.userAgent ?? process.env.WIKIDATA_USER_AGENT ?? '';
+    async function accountAbsent(id: string, context: string): Promise<void> {
+      const explained = await explainAbsentEntity(id, request, userAgent, options.sleep);
+      if (explained.disposition === 'unresolved') { counts.dispositions.unresolved++; failed(`${context} entity=${id}`, explained.error); return; }
+      if (explained.disposition === 'unavailable') { counts.dispositions.unavailable++; log(`Absent ${id}: unavailable`); return; }
+      if (explained.disposition === 'redirect') { counts.dispositions.redirect++; log(`Absent ${id}: redirect ${explained.target}`); return; }
+      const before = { ...counts.skips };
+      const facts = mapEntity(explained.rows, counts);
+      if (!facts) {
+        counts.dispositions.nonApplicable++;
+        const reason = Object.keys(counts.skips).find(key => (counts.skips[key] ?? 0) !== (before[key] ?? 0)) ?? 'non_applicable';
+        log(`Absent ${id}: non_applicable ${reason}`);
+        return;
+      }
+      try {
+        const excluded = await query(`SELECT ?excluded WHERE { BIND(EXISTS { VALUES ?root { ${values(EXCLUDED_CLASSES)} } wd:${id} wdt:P31/wdt:P279* ?root } AS ?excluded) }`);
+        if (excluded.some(row => row.excluded?.value === 'true')) {
+          skip(counts, 'excluded_entity'); counts.dispositions.nonApplicable++; log(`Absent ${id}: non_applicable excluded_entity`); return;
+        }
+      } catch (error) { counts.dispositions.unresolved++; failed(`${context} entity=${id}`, error); return; }
+      seen.add(id); counts.uniqueQids++;
+      writeEntity(db!, id, facts, counts, now, log);
+      counts.dispositions.recovered++;
+      log(`Absent ${id}: recovered`);
+    }
+    if (options.qids?.length) {
+      for (const id of [...new Set(options.qids)]) await accountAbsent(id, 'qids');
+      if (counts.failedBatches) throw new Error(`${counts.failedBatches} unresolved Wikidata fetches; classified gaps are not successes`);
+      return counts;
+    }
+    const classes = [...new Set((await query('SELECT DISTINCT ?k WHERE { ?k wdt:P279* wd:Q4830453 }')).map(r => qid(r.k.value)))].sort();
+    const excluded = new Set((await query(`SELECT DISTINCT ?k WHERE { VALUES ?root { ${values(EXCLUDED_CLASSES)} } ?k wdt:P279* ?root }`)).map(r => qid(r.k.value)));
+    const included = classes.filter(id => !excluded.has(id));
+    counts.classesExcluded = classes.length - included.length;
+    counts.classesScanned = included.length;
     async function details(ids: string[], context: string): Promise<void> {
       let rows: Binding[];
       try { rows = await query(detailQuery(ids)); }
@@ -266,7 +362,7 @@ export async function main(options: Options = {}): Promise<Counts> {
       for (const id of ids) {
         if (seen.has(id)) continue;
         const group = grouped.get(id);
-        if (!group) { failed(`${context} entity=${id}`, 'missing detail result'); continue; }
+        if (!group) { await accountAbsent(id, context); continue; }
         seen.add(id); counts.uniqueQids++;
         const facts = mapEntity(group, counts);
         if (facts) writeEntity(db!, id, facts, counts, now, log);
@@ -298,7 +394,7 @@ export async function main(options: Options = {}): Promise<Counts> {
       }
     }
     for (const batch of chunks(included, options.classBatchSize ?? 32)) await scan(batch, options.pageSize ?? 500);
-    if (counts.failedBatches) throw new Error(`${counts.failedBatches} failed batches; re-run to fill gaps`);
+    if (counts.failedBatches) throw new Error(`${counts.failedBatches} unresolved Wikidata fetches; classified gaps are not successes`);
     return counts;
   } catch (error) {
     if (!db) failed('class discovery', error);
@@ -306,5 +402,11 @@ export async function main(options: Options = {}): Promise<Counts> {
   } finally { db?.close(); log(`Wikidata ingestion counts: ${JSON.stringify(counts)}`); }
 }
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
-  main().catch(error => { console.error(`Wikidata ingestion failed: ${error instanceof Error ? error.message : String(error)}`); process.exitCode = 1; });
+  const args = process.argv.slice(2);
+  const options: Options = {};
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--qids' && args[i + 1] && !args[i + 1].startsWith('--')) options.qids = args[++i].split(',').filter(Boolean);
+    else { console.error('Usage: node data-pipeline/scripts/ingest_wikidata.ts [--qids Q1,Q2]'); process.exitCode = 1; }
+  }
+  if (process.exitCode !== 1) main(options).catch(error => { console.error(`Wikidata ingestion failed: ${error instanceof Error ? error.message : String(error)}`); process.exitCode = 1; });
 }
