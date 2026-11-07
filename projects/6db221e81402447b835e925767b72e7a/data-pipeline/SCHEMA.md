@@ -202,6 +202,27 @@ an explicit later update policy. A missing or invalid JSON file must fail the
 load rather than silently bypass vocabulary constraints. This session creates
 no `load_tags.ts` and does not persist taxonomy rows in a database.
 
+## Form C financing and GLEIF legal events
+
+`financing_events` stores one SEC Form C accession. `amount_target` is
+`OFFERINGAMOUNT` and `amount_maximum` is `MAXIMUMOFFERINGAMOUNT`.
+`amount_raised` stays NULL because the quarterly extract has no sold-amount
+column. `reporting_terminated` is 1 only for submission type `C-TR` and does
+not change `companies.status`. The issuer is `FORM_C_SUBMISSION.CIK`.
+`COMMISSIONCIK` is the intermediary and is not a company id. Co-issuer rows
+do not create companies. A CIK already on `sec_edgar_formd`,
+`sec_edgar_public`, or `sec_edgar_formc` attaches to that company. More than
+one company for the same CIK is an `identity_reviews` row and the event is
+stored without a company. Unmatched issuers get a new company with status
+`unknown`.
+
+`legal_entity_events` stores raw GLEIF entity status, registration status,
+and successor LEIs. None of those update `companies.status`. A LEI links only
+when its registration authority is in the caller-supplied allow-list and
+`registeredAs` equals exactly one existing SEC CIK. No SEC registration
+authority id was verified, and a bare `registeredAs` value is not treated as
+a CIK, so the command-line entry refuses to load a golden copy.
+
 ## Git hygiene
 
 `raw/.gitkeep` preserves the raw directory. `.gitignore` excludes `raw/*`
