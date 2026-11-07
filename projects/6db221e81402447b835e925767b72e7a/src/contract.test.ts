@@ -1,10 +1,83 @@
 import { describe, expect, it } from "vitest";
 import {
+  FLAW_POINTS,
+  LEDGER_CAP,
+  SPECIALIST_ROLES,
+  boundedScore,
   chairVerdictFromVcPosition,
+  computeLedgerEntries,
   isChairVerdict,
+  isResolutionStructurallyValid,
   isVcPosition,
+  ledgerDeductionTotal,
+  matchResolutions,
   parseContribution,
+  type LedgerEntry,
+  type LedgerResolution,
+  type SpecialistRole,
 } from "./contract";
+
+function unavailable4(): string[] {
+  return SPECIALIST_ROLES.map(() => "unavailable");
+}
+
+function withSlot(
+  role: SpecialistRole,
+  flawType: string,
+  supportsScore: "true" | "false",
+  anchor = "the stated figure",
+): Record<string, string[]> {
+  const idx = SPECIALIST_ROLES.indexOf(role);
+  const at = (value: string) => unavailable4().map((v, i) => (i === idx ? value : v));
+  return {
+    challengeStatus: at("substantive"),
+    challengeSource: at(`${role}-source`),
+    challengeClaim: at("claim text"),
+    challengeAnchor: at(anchor),
+    challengeWhy: at("No source backs this specific number at all."),
+    challengeMust: at("A sourced estimate must survive direct scrutiny."),
+    challengeUnavailable: at("unavailable"),
+    challengeFlawType: at(flawType),
+    challengeSupportsScore: at(supportsScore),
+  };
+}
+
+function ledgerEnvelope(targetedRoles: SpecialistRole[], overrides: Record<string, unknown> = {}) {
+  const fields = {
+    targetedRoles,
+    questions: targetedRoles.length > 0 ? ["What evidence backs this?"] : ["No supportable challenge remains."],
+    challengeStatus: unavailable4(),
+    challengeTarget: [...SPECIALIST_ROLES],
+    challengeSource: unavailable4(),
+    challengeClaim: unavailable4(),
+    challengeAnchor: unavailable4(),
+    challengeWhy: unavailable4(),
+    challengeMust: unavailable4(),
+    challengeUnavailable: unavailable4(),
+    challengeFlawType: unavailable4(),
+    challengeSupportsScore: unavailable4(),
+    contradictionStatus: "none",
+    contradictionAgents: [],
+    contradictionSources: [],
+    contradictionAnchors: [],
+    contradictionExplanation: "There is no contradiction in the supplied claims.",
+    ...overrides,
+  };
+  const result = parseContribution(
+    "red_team",
+    "challenge",
+    JSON.stringify({
+      summary: "The challenge targets an unsourced estimate.",
+      rationale: "x",
+      assumptions: [],
+      risks: ["A confident score can hide an untested claim."],
+      positionLabel: "challenge",
+      fields,
+    }),
+  );
+  if (!result.ok) throw new Error(`ledger fixture invalid: ${result.error.message}`);
+  return result.value;
+}
 
 const vcJson = JSON.stringify({
   summary: "Distribution is the constraint.",
@@ -264,5 +337,130 @@ describe("shared envelope", () => {
     );
     expect(withDirection.ok).toBe(true);
     if (withDirection.ok) expect(withDirection.value.decision?.verdict).toBe("pivot");
+  });
+});
+
+describe("deduction ledger", () => {
+  it("prices a verified, supportsScore-true slot at the table price", () => {
+    const envelope = ledgerEnvelope(["customer"], withSlot("customer", "unsupported_load_bearing_claim", "true"));
+    const entries = computeLedgerEntries(envelope);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({
+      targetRole: "customer",
+      flawType: "unsupported_load_bearing_claim",
+      points: FLAW_POINTS.unsupported_load_bearing_claim,
+      supportsScore: true,
+      source: "challenge",
+    });
+  });
+
+  it("produces no entry for an unavailable slot", () => {
+    const envelope = ledgerEnvelope([]);
+    expect(computeLedgerEntries(envelope)).toHaveLength(0);
+  });
+
+  it("still records a supportsScore-false entry, priced at zero", () => {
+    const envelope = ledgerEnvelope(["engineer"], withSlot("engineer", "tripwire", "false"));
+    const entries = computeLedgerEntries(envelope);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ targetRole: "engineer", flawType: "tripwire", points: 0, supportsScore: false });
+  });
+
+  it("prices a contradiction only when it was stored as priceable, with a valid target and anchor", () => {
+    // computeLedgerEntries trusts contradictionPriceable/contradictionTarget/contradictionAnchor
+    // as already-verified by redTeam.ts's normalize() (a verified pair and a valid target are
+    // enforced there — see redTeam.test.ts); this is testing its own consumption contract.
+    const priced = ledgerEnvelope(["vc"], {
+      contradictionStatus: "present",
+      contradictionExplanation: "unavailable",
+      contradictionTarget: "vc",
+      contradictionAnchor: "the stated figure",
+      contradictionSupportsScore: true,
+      contradictionPriceable: true,
+    });
+    const entries = computeLedgerEntries(priced);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ targetRole: "vc", flawType: "verified_contradiction", source: "contradiction" });
+
+    // Not priceable (e.g. the vocabulary check didn't confirm an opposition): no entry.
+    const unpriceable = ledgerEnvelope([], {
+      contradictionStatus: "present",
+      contradictionTarget: "vc",
+      contradictionAnchor: "the stated figure",
+      contradictionSupportsScore: true,
+      contradictionPriceable: false,
+    });
+    expect(computeLedgerEntries(unpriceable)).toHaveLength(0);
+
+    // Priceable but the target isn't a recognizable specialist role: no entry.
+    const badTarget = ledgerEnvelope([], {
+      contradictionStatus: "present",
+      contradictionTarget: "not-a-role",
+      contradictionAnchor: "the stated figure",
+      contradictionSupportsScore: true,
+      contradictionPriceable: true,
+    });
+    expect(computeLedgerEntries(badTarget)).toHaveLength(0);
+  });
+
+  it("does not double-price a contradiction against the same role with a substantially overlapping anchor", () => {
+    const envelope = ledgerEnvelope(["vc"], {
+      ...withSlot("vc", "unsupported_load_bearing_claim", "true", "the total market is $50B"),
+      contradictionStatus: "present",
+      contradictionExplanation: "unavailable",
+      contradictionTarget: "vc",
+      contradictionAnchor: "the total market is $50B",
+      contradictionSupportsScore: true,
+      contradictionPriceable: true,
+    });
+    const entries = computeLedgerEntries(envelope);
+    expect(entries).toHaveLength(1);
+    expect(entries[0].source).toBe("challenge");
+  });
+
+  it("caps cumulative deductions against one agent at the ledger cap", () => {
+    const entries: LedgerEntry[] = [
+      { id: "a", targetRole: "customer", flawType: "mislabeled_evidence", anchor: "a", points: 25, supportsScore: true, source: "challenge" },
+      { id: "b", targetRole: "customer", flawType: "verified_contradiction", anchor: "b", points: 20, supportsScore: true, source: "contradiction" },
+    ];
+    expect(ledgerDeductionTotal(entries)).toBe(LEDGER_CAP);
+    expect(boundedScore(60, entries)).toBe(60 - LEDGER_CAP);
+  });
+
+  it("restores a ledger entry's points only for a structurally valid resolution, and restores none for a malformed one", () => {
+    const entry: LedgerEntry = {
+      id: "customer:challenge",
+      targetRole: "customer",
+      flawType: "unsupported_load_bearing_claim",
+      anchor: "the stated figure",
+      points: 15,
+      supportsScore: true,
+      source: "challenge",
+    };
+    const correctedClaim: LedgerResolution = { entryId: entry.id, type: "corrected_claim", correctedClaim: "The corrected figure is sourced from the signed pilot." };
+    const evidenceUpgrade: LedgerResolution = { entryId: entry.id, type: "evidence_upgrade", relabeledGrounding: "assumption" };
+    const concededRescore: LedgerResolution = { entryId: entry.id, type: "conceded_rescore", claimWithdrawn: true };
+    const malformedClaim: LedgerResolution = { entryId: entry.id, type: "corrected_claim", correctedClaim: "" };
+    const malformedConcession: LedgerResolution = { entryId: entry.id, type: "conceded_rescore", claimWithdrawn: false };
+    const malformedEvidence: LedgerResolution = { entryId: entry.id, type: "evidence_upgrade" };
+
+    expect(isResolutionStructurallyValid(correctedClaim)).toBe(true);
+    expect(isResolutionStructurallyValid(evidenceUpgrade)).toBe(true);
+    expect(isResolutionStructurallyValid(concededRescore)).toBe(true);
+    expect(isResolutionStructurallyValid(malformedClaim)).toBe(false);
+    expect(isResolutionStructurallyValid(malformedConcession)).toBe(false);
+    expect(isResolutionStructurallyValid(malformedEvidence)).toBe(false);
+
+    for (const resolution of [correctedClaim, evidenceUpgrade, concededRescore]) {
+      const matched = matchResolutions([entry], [resolution]);
+      expect(matched.get(entry.id)?.recovered).toBe(true);
+    }
+    for (const resolution of [malformedClaim, malformedConcession, malformedEvidence]) {
+      const matched = matchResolutions([entry], [resolution]);
+      expect(matched.get(entry.id)?.recovered).toBe(false);
+    }
+    // A resolution naming an entry that doesn't exist is simply ignored.
+    const stray = matchResolutions([entry], [{ entryId: "not-a-real-entry", type: "conceded_rescore", claimWithdrawn: true }]);
+    expect(stray.size).toBe(0);
   });
 });

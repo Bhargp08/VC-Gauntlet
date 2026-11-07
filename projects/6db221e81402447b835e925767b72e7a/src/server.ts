@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { validateBrief } from "./brief";
-import { SPECIALIST_ROLES, createRoleRegistry, type RoleId } from "./contract";
-import { addFounderInput, attachRejectionDebug, beginTurn, completeTurn, createRun, failTurn, publicDebateRun, requestVerdict, retryTurn, type DebateResult, type DebateRun, type DebateFailure, type RejectionDiagnostic } from "./debate";
+import { SPECIALIST_ROLES, createRoleRegistry, isSpecialist, ledgerAppendixFor, type RoleId } from "./contract";
+import { addFounderInput, attachRejectionDebug, beginTurn, completeTurn, createRun, failTurn, ledgerFor, publicDebateRun, requestVerdict, retryTurn, type DebateResult, type DebateRun, type DebateFailure, type RejectionDiagnostic } from "./debate";
 import { generateContribution, providerStatus, readProviderConfig, createOpenAiClient, withRepairPrompt, type ModelClient } from "./provider";
 import { generateRedTeamReview, redTeamRequestFromRun } from "./redTeam";
 import { ROLE_INSTRUCTIONS } from "./roles";
@@ -64,9 +64,13 @@ async function generateTurn(current: DebateRun, locked: DebateRun, role: RoleId,
   if (role === "vc") return runVcTurn(current, client, registry);
   if (role === "competitor") return runCompetitorTurn(current, client, registry);
   if (role === "chair") return runChairTurn(current, client, registry);
+  const stage = locked.lock!.stage;
   const generated = role === "red_team"
     ? await generateRedTeamReview(redTeamRequestFromRun(locked), client, registry)
-    : await generateContribution(locked, role, locked.lock!.stage, registry, client);
+    : await generateContribution(
+        locked, role, stage, registry, client,
+        stage === "rebuttal" && isSpecialist(role) ? ledgerAppendixFor(ledgerFor(locked, role)) : "",
+      );
   if (!generated.ok) {
     return { ok: false, error: generated.error, value: failTurn(locked, generated.error) };
   }

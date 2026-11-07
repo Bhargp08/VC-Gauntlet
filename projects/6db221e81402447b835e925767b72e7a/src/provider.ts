@@ -167,6 +167,7 @@ Engineer assessments and rebuttals must include fields.feasibilityScore, an inte
 For Customer and Engineer rebuttals, return the revised score and justify it in rationale and changeReason. When changed is false, retain the opening score. These scores are not Chair verdicts.
 Red Team challenges must set fields.targetedRoles and fields.questions to string arrays.
 Rebuttals must set top-level changed to the JSON boolean true or false (never the strings "true"/"false", never nested only under fields) and top-level changeReason to a nonempty string. VC and Competitor rebuttals must include fields.challengeReference as a string quoting a phrase verbatim from the Red Team summary or rationale.
+When a RED TEAM DEDUCTION LEDGER is listed for your role, resolve each entry by id in a top-level ledgerResolutions array, or it stays an unrecovered deduction against your score.
 Only the Chair in stage verdict returns decision: { verdict, decisiveReasons, disagreements, unresolvedRisks, nextSteps, pivotDirection? } with verdict invest, pivot, or pass. Pivot requires pivotDirection. The Chair verdict positionLabel must match that verdict. In verdict_chat, return positionLabel discussion and no decision.`;
 
 const ASSESSMENT_REPORT_INSTRUCTIONS = `Keep the assessment report inside the existing role envelope. Do not add a report key, fields.report, or a separate top-level output structure.

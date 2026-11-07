@@ -2,10 +2,14 @@ import type { IdeaBrief } from "./brief";
 import {
   SPECIALIST_ROLES,
   SPECIALIST_SCORE_SPECS,
+  boundedScore,
+  computeLedgerEntries,
   getPrimaryScore,
   isSpecialist,
+  matchResolutions,
   parseContribution,
   type ContributionStage,
+  type LedgerEntry,
   type OpeningComparison,
   type RoleEnvelope,
   type RoleId,
@@ -132,6 +136,18 @@ export function openingComparisonFor(run: DebateRun, role: RoleId): OpeningCompa
   const opening = run.messages.find((message) => message.speaker === role && message.stage === "assessment");
   if (!opening?.envelope) return null;
   return { positionLabel: opening.envelope.positionLabel, score: getPrimaryScore(opening.envelope) };
+}
+
+/**
+ * The run's deduction ledger, derived on demand from the stored Red Team challenge message —
+ * nothing is persisted on DebateRun itself. Before the Red Team turn is recorded this is
+ * always empty, which is exactly the point: the ledger becomes available the moment that
+ * turn is stored, with no separate "compute and attach" step.
+ */
+export function ledgerFor(run: DebateRun, role?: RoleId): LedgerEntry[] {
+  const message = run.messages.find((item) => item.speaker === "red_team" && item.stage === "challenge");
+  const entries = computeLedgerEntries(message?.envelope ?? null);
+  return role ? entries.filter((entry) => entry.targetRole === role) : entries;
 }
 
 export function requiredStagesComplete(run: DebateRun): boolean {
@@ -275,6 +291,27 @@ export function completeTurn(run: DebateRun, raw: string): DebateResult {
         role,
       };
       return { ok: false, error, value: failTurn(run, error) };
+    }
+  }
+  if (stage === "rebuttal" && isSpecialist(role)) {
+    const entries = ledgerFor(run, role);
+    if (entries.length > 0) {
+      const opening = openingComparisonFor(run, role);
+      const revisedScore = getPrimaryScore(parsed.value);
+      if (opening && opening.score !== null && revisedScore !== null) {
+        const matched = matchResolutions(entries, parsed.value.ledgerResolutions ?? []);
+        const unrecovered = entries.filter((entry) => !matched.get(entry.id)?.recovered);
+        const bound = boundedScore(opening.score, unrecovered);
+        if (bound !== null && revisedScore > bound) {
+          const error: DebateFailure = {
+            code: "invalid_response",
+            message: "The revised score exceeds the ledger's unrecovered deduction bound.",
+            phase: run.phase,
+            role,
+          };
+          return { ok: false, error, value: failTurn(run, error) };
+        }
+      }
     }
   }
   if (stage === "founder_response" && isSpecialist(role)) {
