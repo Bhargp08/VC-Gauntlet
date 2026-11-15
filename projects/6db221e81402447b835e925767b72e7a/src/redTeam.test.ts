@@ -650,3 +650,79 @@ describe("one-sentence summary", () => {
     expect(await rejection(payload("Students said they would pay $4.99. None has paid.", fields()))).toContain("one sentence");
   });
 });
+
+describe("payment negations with words in between", () => {
+  for (const sentence of [
+    "None of the clinics has paid.",
+    "None of them have paid.",
+    "Not a single clinic has paid.",
+    "Zero clinics have paid.",
+    "They never actually paid.",
+    "Not one manager paid.",
+  ]) {
+    it(`reads "${sentence}" as no payment`, async () => {
+      expect(showsPayment(sentence)).toBe(false);
+      const message = await rejection(clinicReply((values) => {
+        (values.challengeCounterCase as string[])[1] = "Managers said they would pay, so demand is settled and the real risk is churn after the first quarter of use.";
+        (values.challengeEvidence as string[])[1] = "supported_evidence";
+        (values.challengeEvidenceNote as string[])[1] = `The survey answers. ${sentence}`;
+      }));
+      expect(message).toMatch(/intention to pay/i);
+    });
+  }
+
+  it("still reads punctuation-separated or affirmative payment as payment", () => {
+    for (const sentence of [
+      "It is not hypothetical: they paid $249.",
+      "Not hypothetical — three clinics paid upfront.",
+      "No pilot was free; three clinics paid.",
+      "Zero churn, and two clinics paid in advance.",
+    ]) {
+      expect(showsPayment(sentence), sentence).toBe(true);
+    }
+  });
+});
+
+describe("score proposal errors name the field and number", () => {
+  it("names a slot field with its role", async () => {
+    const message = await rejection(clinicReply(slotEdit("challengeCounterCase", 1,
+      "Managers absorb missed calls with existing staff, so the adoptionScore should drop to 20 until someone pays.")));
+    expect(message).toContain("challengeCounterCase[1] (Customer)");
+    expect(message).toContain("adoptionScore should drop to 20");
+    expect(message).toContain("20 is not a recorded specialist score");
+  });
+
+  it("names the summary, a risk, an assumption, an evidence note, and the biggest risk", async () => {
+    const cases: Array<[string, string, string]> = [
+      ["summary", payload("The VC score of 55 fits the evidence better than the opening.", fields()), "55"],
+      ["risks[0]", JSON.stringify({ ...JSON.parse(clinicReply()), risks: ["A fair adoptionScore is 25."] }), "25"],
+      ["assumptions[0].statement", payload("Each specialist decision rests on demand nobody has paid for yet.", fields(),
+        [{ statement: "The customer score should be 26.", grounding: "assumption" }]), "26"],
+      ["challengeEvidenceNote[0] (VC)", clinicReply((values) => {
+        (values.challengeEvidence as string[])[0] = "supported_evidence";
+        (values.challengeEvidenceNote as string[])[0] = "Founder deck; a realistic score is 35/100.";
+      }), "35"],
+      ["biggestRiskWhy", clinicReply((values) => { values.biggestRiskWhy = "The customer decision is the weakest; a fair score is 15 given stated intent only."; }), "15"],
+    ];
+    for (const [field, raw, number] of cases) {
+      const message = await rejection(raw);
+      expect(message, field).toContain(`cannot propose a score: ${field} says`);
+      expect(message, field).toContain(`${number} is not a recorded specialist score`);
+    }
+  });
+});
+
+describe("one-sentence summary abbreviations", () => {
+  it("ignores U.S., e.g., and i.e. but still rejects two sentences", async () => {
+    for (const summary of [
+      "Clinics in the U.S. said they would pay, but none has paid.",
+      "Each decision rests on stated intent, e.g., survey answers, not payment.",
+      "The buyer is the operations lead, i.e. the person who absorbs audit week.",
+      "Every decision assumes demand that has not been shown in the U.S.",
+    ]) {
+      const result = await review(payload(summary, fields()));
+      expect(result.ok, `${summary}: ${result.ok ? "" : result.error.message}`).toBe(true);
+    }
+    expect(await rejection(payload("Clinics in the U.S. said they would pay. None has paid.", fields()))).toContain("one sentence");
+  });
+});

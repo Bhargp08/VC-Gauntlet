@@ -150,7 +150,11 @@ function text(value: unknown): string {
 function oneSentence(value: string): boolean {
   const trimmed = value.trim();
   if (!trimmed || /[\r\n]/.test(trimmed)) return false;
-  const marks = trimmed.replace(/(?<=\d)\.(?=\d)/g, "").match(/[.!?]/g) ?? [];
+  const marks = trimmed
+    .replace(/(?<=\d)\.(?=\d)/g, "")
+    .replace(/\b(?:u\.s|e\.g|i\.e)\.$/i, ".")
+    .replace(/\b(?:u\.s|e\.g|i\.e)\.(?=[\s,;:)])/gi, "")
+    .match(/[.!?]/g) ?? [];
   return marks.length === 1 && /[.!?]$/.test(trimmed);
 }
 
@@ -231,17 +235,37 @@ const SCORE_MENTIONS = [
  * may quote any specialist's real recorded score; any other number is a proposed score, which
  * only the challenged agent may set in its rebuttal.
  */
-function proposesScore(prose: string, allowed: readonly number[]): boolean {
-  return SCORE_MENTIONS.some((pattern) =>
-    [...prose.matchAll(pattern)].some((match) => Number(match[1]) <= 100 && !allowed.includes(Number(match[1]))),
-  );
+function proposedScore(prose: string, allowed: readonly number[]): { number: number; phrase: string } | null {
+  for (const pattern of SCORE_MENTIONS) {
+    for (const match of prose.matchAll(pattern)) {
+      const value = Number(match[1]);
+      if (value <= 100 && !allowed.includes(value)) return { number: value, phrase: match[0].trim() };
+    }
+  }
+  return null;
 }
 
-function claimText(assumptions: unknown): string[] {
+/** The rejection naming the first field and number that propose a score, or null when none do. */
+function scoreProposal(parts: Array<[field: string, prose: string]>, allowed: readonly number[]): RedTeamResult | null {
+  for (const [field, prose] of parts) {
+    const found = proposedScore(prose, allowed);
+    if (found) {
+      const recorded = allowed.length > 0 ? allowed.join(", ") : "none";
+      return invalid(
+        `Red Team cannot propose a score: ${field} says "${found.phrase}", and ${found.number} is not a recorded specialist score (recorded: ${recorded}). Remove the number or quote a recorded score.`,
+      );
+    }
+  }
+  return null;
+}
+
+function claimText(assumptions: unknown): Array<[string, string]> {
   if (!Array.isArray(assumptions)) return [];
-  return assumptions.flatMap((item) => {
+  return assumptions.flatMap((item, index): Array<[string, string]> => {
     const record = asRecord(item);
-    return record ? [text(record.statement), text(record.evidenceNote)] : [];
+    return record
+      ? [[`assumptions[${index}].statement`, text(record.statement)], [`assumptions[${index}].evidenceNote`, text(record.evidenceNote)]]
+      : [];
   });
 }
 
@@ -264,8 +288,12 @@ function sharedSentences(assessments: AssessmentSource[]): string[] {
 }
 
 const PAYMENT_WORD = String.raw`(?:paid|prepaid|purchased|pays|bought)`;
+/** Whitespace-separated words only, so punctuation ("not hypothetical: they paid") ends the negation's reach. */
+const WORD_GAP = (max: number) => String.raw`(?:[\w$'-]+\s+){0,${max}}?`;
 const NEGATED_PAYMENT = new RegExp(
   [
+    String.raw`\b(?:none\s+of|not\s+a\s+single|not\s+one|zero)\s+${WORD_GAP(6)}${PAYMENT_WORD}\b`,
+    String.raw`\bnever\s+${WORD_GAP(3)}${PAYMENT_WORD}\b`,
     String.raw`\b(?:nobody|no one|none|no \w+)\s+(?:\w+\s+)?(?:has|have|had)\s+(?:yet\s+|ever\s+)?${PAYMENT_WORD}\b`,
     String.raw`\b(?:nobody|no one|none|never)\s+(?:yet\s+|ever\s+)?${PAYMENT_WORD}\b`,
     String.raw`\b(?:has|have|had|did|does|do|is|was|were)\s+not\s+(?:yet\s+|ever\s+|been\s+)?${PAYMENT_WORD}\b`,
@@ -489,9 +517,11 @@ function normalize(request: RedTeamRequest, parsed: unknown): RedTeamResult | { 
     }
   }
   const recordedScores = request.assessments.flatMap((source) => (source.score === undefined ? [] : [source.score]));
-  if (proposesScore([summary, ...risks, ...claimText(record.assumptions)].join("\n"), recordedScores)) {
-    return invalid("Red Team cannot propose a score for another agent.");
-  }
+  const outsideSlots = scoreProposal(
+    [["summary", summary], ...risks.map((risk, index) => [`risks[${index}]`, risk] as [string, string]), ...claimText(record.assumptions)],
+    recordedScores,
+  );
+  if (outsideSlots) return outsideSlots;
 
   const count = SPECIALIST_ROLES.length;
   const status = stringList(fields.challengeStatus, count);
@@ -575,9 +605,12 @@ function normalize(request: RedTeamRequest, parsed: unknown): RedTeamResult | { 
     if (/[\r\n]/.test(question[i]) || question[i].length < 12 || !question[i].endsWith("?")) {
       return invalid(`The ${ROLE_LABEL[assigned]} challenge must end with one question for the rebuttal.`);
     }
-    if (proposesScore(`${counterCase[i]}\n${question[i]}\n${evidenceNote[i]}`, recordedScores)) {
-      return invalid("Red Team cannot propose a score for another agent.");
-    }
+    const inSlot = scoreProposal([
+      [`challengeCounterCase[${i}] (${ROLE_LABEL[assigned]})`, counterCase[i]],
+      [`challengeQuestion[${i}] (${ROLE_LABEL[assigned]})`, question[i]],
+      [`challengeEvidenceNote[${i}] (${ROLE_LABEL[assigned]})`, evidenceNote[i]],
+    ], recordedScores);
+    if (inSlot) return inSlot;
     challenges.push({
       status: "substantive",
       target: assigned,
@@ -619,9 +652,8 @@ function normalize(request: RedTeamRequest, parsed: unknown): RedTeamResult | { 
   }
   const riskWhy = text(fields.biggestRiskWhy);
   if (riskWhy.length < 20) return invalid("The biggest risk must say why that decision is the most wrong.");
-  if (proposesScore(riskWhy, recordedScores)) {
-    return invalid("Red Team cannot propose a score for another agent.");
-  }
+  const inRisk = scoreProposal([["biggestRiskWhy", riskWhy]], recordedScores);
+  if (inRisk) return inRisk;
 
   return {
     ok: true,
