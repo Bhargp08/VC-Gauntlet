@@ -1,6 +1,5 @@
 # Local Preview
 
-Conquest keeps its own instructions in `conquest/.party/preview.md`.
 Venture Gauntlet lives in `projects/6db221e81402447b835e925767b72e7a`.
 
 ## Venture Gauntlet
