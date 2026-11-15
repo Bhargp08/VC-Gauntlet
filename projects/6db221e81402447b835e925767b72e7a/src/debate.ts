@@ -277,6 +277,18 @@ export function completeTurn(run: DebateRun, raw: string): DebateResult {
       return { ok: false, error, value: failTurn(run, error) };
     }
   }
+  if (stage === "rebuttal" && isSpecialist(role)) {
+    const answer = parsed.value.fields.challengeAnswer;
+    if (typeof answer !== "string" || !answer.trim() || answer.trim().toLowerCase() === "unavailable") {
+      const error: DebateFailure = {
+        code: "invalid_response",
+        message: "Every rebuttal must answer the Red Team question addressed to it in fields.challengeAnswer, a nonempty string.",
+        phase: run.phase,
+        role,
+      };
+      return { ok: false, error, value: failTurn(run, error) };
+    }
+  }
   if (stage === "founder_response" && isSpecialist(role)) {
     const latest = [...run.messages].reverse().find((item) => item.speaker === role && item.envelope);
     const field = SPECIALIST_SCORE_SPECS[role].field;

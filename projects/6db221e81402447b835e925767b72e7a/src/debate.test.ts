@@ -16,6 +16,13 @@ import {
   type DebateRun,
 } from "./debate";
 
+
+function answered(raw: string): string {
+  const parsed = JSON.parse(raw) as { changed?: unknown; fields?: Record<string, unknown> };
+  if (parsed.changed === undefined) return raw;
+  return JSON.stringify({ ...parsed, fields: { challengeAnswer: "The challenge is answered from the brief.", ...parsed.fields } });
+}
+
 function brief(idea: string): IdeaBrief {
   const result = validateBrief({
     idea,
@@ -83,7 +90,7 @@ function finish(run: DebateRun, role: RoleId, raw: string): DebateRun {
   const started = beginTurn(run, role);
   expect(started.ok).toBe(true);
   if (!started.ok) return run;
-  const done = completeTurn(started.value, raw);
+  const done = completeTurn(started.value, answered(raw));
   expect(done.ok).toBe(true);
   if (!done.ok) return started.value;
   return done.value;
@@ -226,7 +233,7 @@ describe("rebuttal rescoring after a decision challenge", () => {
   };
 
   function minimalAssessment(role: SpecialistRole, score: number, positionLabel: string): string {
-    const fields: Record<string, unknown> = { [scoreField[role]]: score };
+    const fields: Record<string, unknown> = { [scoreField[role]]: score, challengeAnswer: `${role} answers the question.` };
     if (role === "vc") {
       Object.assign(fields, {
         investmentPosition: positionLabel, strongestInvestmentCase: "x", biggestFundabilityRisk: "x",
@@ -257,7 +264,7 @@ describe("rebuttal rescoring after a decision challenge", () => {
     changeReason: string,
     extra: Record<string, unknown> = {},
   ): string {
-    const fields: Record<string, unknown> = { [scoreField[role]]: score };
+    const fields: Record<string, unknown> = { [scoreField[role]]: score, challengeAnswer: `${role} answers the question.` };
     if (role === "vc") {
       Object.assign(fields, {
         investmentPosition: positionLabel, strongestInvestmentCase: "x", biggestFundabilityRisk: "x",
@@ -326,6 +333,23 @@ describe("rebuttal rescoring after a decision challenge", () => {
       rebuttal("customer", 10, "warm", true, "The challenge showed nobody has paid, so adoption is weaker."),
     );
     expect(lowered.ok, lowered.ok ? "" : lowered.error.message).toBe(true);
+  });
+
+  it("requires every rebuttal to answer its Red Team question in fields.challengeAnswer", () => {
+    const run = runWithChallenge();
+    for (const role of ["vc", "customer", "competitor", "engineer"] as const) {
+      const started = beginTurn(run, role);
+      expect(started.ok).toBe(true);
+      if (!started.ok) return;
+      for (const answer of [undefined, "", "unavailable"]) {
+        const raw = JSON.parse(rebuttal(role, 50, role === "vc" ? "MAYBE" : role === "competitor" ? "COPYABLE_FEATURE" : "warm", true, "The challenge changed the score."));
+        if (answer === undefined) delete raw.fields.challengeAnswer;
+        else raw.fields.challengeAnswer = answer;
+        const result = completeTurn(started.value, JSON.stringify(raw));
+        expect(result.ok, `${role} ${String(answer)}`).toBe(false);
+        if (!result.ok) expect(result.error.message).toContain("fields.challengeAnswer");
+      }
+    }
   });
 
   it("rejects a score change without a reason and accepts a held score that states why", () => {

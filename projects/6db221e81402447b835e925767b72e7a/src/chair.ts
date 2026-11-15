@@ -491,9 +491,9 @@ function reviewStatus(value: string): ChallengeReviewStatus | null {
 
 function namesSpecialist(value: string, role: SpecialistRole): boolean {
   const lower = value.toLowerCase();
-  if (role === "vc") return /\bvc\b/.test(lower);
-  if (role === "engineer") return /\bengineer\b|\bcto\b/.test(lower);
-  return lower.includes(role);
+  if (role === "vc") return /\bvcs?\b|\binvestors?\b/.test(lower);
+  if (role === "engineer") return /\bengineer(?:s|ing)?\b|\bcto\b/.test(lower);
+  return new RegExp(`\\b${role}s?\\b`).test(lower);
 }
 
 type ChallengeReview = { statuses: ChallengeReviewStatus[]; notes: string[]; formatted: string };

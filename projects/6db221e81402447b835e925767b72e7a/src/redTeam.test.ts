@@ -16,6 +16,7 @@ import {
   presentationOrderValid,
   registerRedTeamAgent,
   runRedTeamTurn,
+  showsPayment,
   type AssessmentSource,
   type RedTeamRequest,
 } from "./redTeam";
@@ -157,10 +158,10 @@ describe("Red Team decision challenges", () => {
     expect(prompt.ok).toBe(true);
     if (!prompt.ok) return;
     expect(prompt.user).toContain("Clinic intake copilot");
-    expect(prompt.user).toContain("Slot 1: vc; source id: vc-1; decision: MAYBE, score 72/100");
-    expect(prompt.user).toContain("Slot 2: customer; source id: cu-1; decision: warm, adoptionScore 40/100");
-    expect(prompt.user).toContain('Slot 3: competitor; source id: co-1; decision: COPYABLE_FEATURE, threatScore 30/100; competitorAngle must be "upside"');
-    expect(prompt.user).toContain("Slot 4: engineer; source id: en-1; decision: buildable, feasibilityScore 85/100");
+    expect(prompt.user).toContain('Slot 1: vc; source id: vc-1; conclusion to quote: "The total market is $50B so this is fundable."; position label: MAYBE; score 72/100');
+    expect(prompt.user).toContain('Slot 2: customer; source id: cu-1; conclusion to quote: "Clinic managers said they would pay for this every month."; position label: warm; adoptionScore 40/100');
+    expect(prompt.user).toContain('Slot 3: competitor; source id: co-1; conclusion to quote: "This is a feature I can ship in a sprint."; position label: COPYABLE_FEATURE; threatScore 30/100; competitorAngle must be "upside"');
+    expect(prompt.user).toContain('Slot 4: engineer; source id: en-1; conclusion to quote: "The core workflow is easy to build as a weekend project."; position label: buildable; feasibilityScore 85/100');
     expect(prompt.system).not.toContain("VC assessments and rebuttals");
   });
 
@@ -214,7 +215,7 @@ describe("Red Team decision challenges", () => {
 
   it("requires the decision to be quoted from that agent's own assessment", async () => {
     expect(await rejection(clinicReply(slotEdit("challengeDecision", 3, "The total market is $50B so this is fundable"))))
-      .toContain("Engineer challenge must quote that agent's conclusion");
+      .toContain("Engineer challengeDecision must quote that agent's decision");
     expect(await rejection(clinicReply(slotEdit("challengeSource", 3, "vc-1")))).toContain("outside the supplied assessments");
   });
 
@@ -309,7 +310,7 @@ describe("biggest-risk block", () => {
   it("names a supplied specialist, quotes its decision, and says why", async () => {
     expect(await rejection(clinicReply((values) => { values.biggestRiskTarget = "chair"; }))).toContain("supplied specialist");
     expect(await rejection(clinicReply((values) => { values.biggestRiskDecision = "an invented conclusion nobody wrote"; })))
-      .toContain("biggest risk must quote");
+      .toContain("biggestRiskDecision must quote the Customer's decision");
     expect(await rejection(clinicReply((values) => { values.biggestRiskWhy = "Weak."; }))).toContain("most wrong");
   });
 });
@@ -531,3 +532,121 @@ function record(run: DebateRun, role: SpecialistRole, summary: string): DebateRu
   if (!done.ok) throw new Error(done.error.message);
   return done.value;
 }
+
+describe("decision quotes for short position labels", () => {
+  const shortVc = clinicSources.map((item) => item.role === "vc"
+    ? { ...item, positionLabel: "PASS", conclusion: "PASS.", text: "PASS.\nThe reachable clinic market is too small for a venture fund." }
+    : item);
+
+  it("accepts the VC's exact short label, the label with its own score, or its conclusion", async () => {
+    for (const quote of ["PASS", "pass", "PASS, 72/100", "PASS 72", "The reachable clinic market is too small for a venture fund"]) {
+      const result = await review(clinicReply(slotEdit("challengeDecision", 0, quote)), shortVc);
+      expect(result.ok, `${quote}: ${result.ok ? "" : result.error.message}`).toBe(true);
+    }
+    const risk = await review(clinicReply((values) => {
+      values.biggestRiskTarget = "vc";
+      values.biggestRiskDecision = "MAYBE";
+    }));
+    expect(risk.ok, risk.ok ? "" : risk.error.message).toBe(true);
+  });
+
+  it("offers a quotable conclusion of at least 8 characters, falling back to the label and score", () => {
+    const prompt = buildRedTeamPrompt(request(shortVc), registry());
+    expect(prompt.ok && prompt.user).toContain('Slot 1: vc; source id: vc-1; conclusion to quote: "PASS, 72/100"; position label: PASS');
+  });
+
+  it("rejects another label or a wrong score, and names the real quoting rule", async () => {
+    for (const quote of ["MAYBE", "PASS, 40/100"]) {
+      const message = await rejection(clinicReply(slotEdit("challengeDecision", 0, quote)), shortVc);
+      expect(message).toContain("VC challengeDecision must quote that agent's decision");
+      expect(message).toContain('exact position label "PASS"');
+      expect(message).toContain("at least 8 characters");
+    }
+  });
+
+  it("accepts a close paraphrase of 8+ characters and rejects text the agent never wrote", async () => {
+    expect((await review(clinicReply(slotEdit("challengeDecision", 0, "The total market is $50 B, so this is fundable")))).ok).toBe(true);
+    expect(await rejection(clinicReply(slotEdit("challengeDecision", 0, "The clinic buyer has a short sales cycle"))))
+      .toContain("VC challengeDecision must quote");
+  });
+});
+
+describe("unavailable slots stay empty", () => {
+  const partial = clinicSources.filter((item) => item.role !== "engineer");
+
+  it("rejects leftover text in a missing assessment's slot", async () => {
+    for (const key of ["challengeSource", "challengeDecision", "challengeCounterCase", "challengeEvidence", "challengeEvidenceNote", "challengeQuestion"] as const) {
+      const values = fields({ missingAssessments: ["engineer"], reviewComplete: false });
+      for (const slotKey of ["challengeStatus", "challengeSource", "challengeDecision", "challengeCounterCase", "challengeEvidence", "challengeEvidenceNote", "challengeQuestion"] as const) {
+        (values[slotKey] as string[])[3] = "unavailable";
+      }
+      (values.challengeUnavailable as string[])[3] = "The Engineer assessment is missing.";
+      (values[key] as string[])[3] = key === "challengeSource" ? "en-1" : "Leftover text from an earlier engineer draft.";
+      const raw = payload("Engineer was not supplied, so this is not a complete committee review.", values);
+      expect(await rejection(raw, partial), key).toContain("unavailable slot cannot contain");
+    }
+  });
+});
+
+describe("payment guard wording", () => {
+  it("treats a negation as governing payment only when it attaches to the payment verb", () => {
+    expect(showsPayment("It is not hypothetical: they paid $249 last month.")).toBe(true);
+    expect(showsPayment("No pilot was free; three clinics paid upfront.")).toBe(true);
+    for (const value of ["Nobody has paid yet.", "No student has paid.", "They have not paid.", "The clinics haven't yet paid.", "Not paid.", "The invoice is unpaid."]) {
+      expect(showsPayment(value), value).toBe(false);
+    }
+  });
+
+  it("accepts a stated intent backed by an actual payment and ignores 'would paying'", async () => {
+    const backed = await review(clinicReply((values) => {
+      (values.challengeCounterCase as string[])[1] = "Managers said they would pay, and it is not hypothetical: they paid for a rival booking tool that they now want to replace.";
+      (values.challengeEvidence as string[])[1] = "supported_evidence";
+      (values.challengeEvidenceNote as string[])[1] = "The founder supplied the rival tool invoice.";
+    }));
+    expect(backed.ok, backed.ok ? "" : backed.error.message).toBe(true);
+    const gerund = await review(clinicReply((values) => {
+      (values.challengeCounterCase as string[])[1] = "Front desks that would paying attention to every call already book most visits, so missed calls are rarer than the decision assumes.";
+      (values.challengeEvidence as string[])[1] = "supported_evidence";
+      (values.challengeEvidenceNote as string[])[1] = "The founder shared one clinic's call log.";
+    }));
+    expect(gerund.ok, gerund.ok ? "" : gerund.error.message).toBe(true);
+    const intentOnly = await rejection(clinicReply((values) => {
+      (values.challengeCounterCase as string[])[1] = "Managers said they would pay, so demand is settled and the real risk is churn after the first quarter of use.";
+      (values.challengeEvidence as string[])[1] = "supported_evidence";
+      (values.challengeEvidenceNote as string[])[1] = "The survey answers; no manager has paid.";
+    }));
+    expect(intentOnly).toMatch(/intention to pay/i);
+  });
+});
+
+describe("score proposals outside the challenge text", () => {
+  it("rejects a new number in assumptions, risks, or an evidence note", async () => {
+    const inAssumption = payload("Each specialist decision rests on demand nobody has paid for yet.", fields(),
+      [{ statement: "The customer score should be 25.", grounding: "assumption" }]);
+    const inRisk = JSON.stringify({ ...JSON.parse(clinicReply()), risks: ["A fair adoptionScore is 25."] });
+    const inNote = clinicReply((values) => {
+      (values.challengeEvidence as string[])[0] = "supported_evidence";
+      (values.challengeEvidenceNote as string[])[0] = "Founder deck; a realistic score is 35/100.";
+    });
+    for (const [name, raw] of Object.entries({ inAssumption, inRisk, inNote })) {
+      const result = await review(raw);
+      expect(result.ok, name).toBe(false);
+      if (!result.ok) expect(result.error.message, name).toContain("cannot propose a score");
+    }
+  });
+
+  it("allows quoting another specialist's real recorded score", async () => {
+    const result = await review(clinicReply((values) => {
+      (values.challengeCounterCase as string[])[1] = "The VC already sits at a score of 72 on market size alone, while managers keep absorbing missed calls with existing front-desk staff.";
+    }));
+    expect(result.ok, result.ok ? "" : result.error.message).toBe(true);
+  });
+});
+
+describe("one-sentence summary", () => {
+  it("does not count decimal points as sentence ends", async () => {
+    const result = await review(payload("Students said they would pay $4.99 a month, but none has paid.", fields()));
+    expect(result.ok, result.ok ? "" : result.error.message).toBe(true);
+    expect(await rejection(payload("Students said they would pay $4.99. None has paid.", fields()))).toContain("one sentence");
+  });
+});

@@ -7,6 +7,13 @@ import { buildGenerationPrompt, type ModelClient } from "./provider";
 import { handleDebateApi, storeRun } from "./server";
 import { VC_INSTRUCTIONS, registerVcAgent, runVcTurn } from "./vc";
 
+
+function answered(raw: string): string {
+  const parsed = JSON.parse(raw) as { changed?: unknown; fields?: Record<string, unknown> };
+  if (parsed.changed === undefined) return raw;
+  return JSON.stringify({ ...parsed, fields: { challengeAnswer: "The challenge is answered from the brief.", ...parsed.fields } });
+}
+
 function newRun(): DebateRun {
   const brief = validateBrief({
     idea: "Clinic intake copilot",
@@ -115,7 +122,7 @@ function fill(run: DebateRun, role: (typeof SPECIALIST_ROLES)[number]): DebateRu
           changed: started.value.lock?.stage === "rebuttal" ? false : undefined,
           changeReason: started.value.lock?.stage === "rebuttal" ? "Holds." : undefined,
         });
-  const done = completeTurn(started.value, raw);
+  const done = completeTurn(started.value, answered(raw));
   if (!done.ok) throw new Error(done.error.message);
   return done.value;
 }
@@ -212,7 +219,7 @@ describe("VC rebuttal", () => {
     const rebuttal = vcJson("PASS", 30, {
       changed: true,
       changeReason: "Pilot-to-paid conversion is unproven, so I lower my score.",
-      fields: { challengeReference: "pilot clinics convert to paid" },
+      fields: { challengeAnswer: "The challenge is answered from the brief.", challengeReference: "pilot clinics convert to paid" },
     });
     const c = client(rebuttal);
     run = await advance(runVcTurn(run, c, registry()));
@@ -233,7 +240,7 @@ describe("VC rebuttal", () => {
     const rebuttal = vcJson("PASS", 30, {
       changed: true,
       changeReason: "Pilot-to-paid conversion is unproven, so I lower my score.",
-      fields: { challengeReference: "pilot clinics seldom convert to paid contracts" },
+      fields: { challengeAnswer: "The challenge is answered from the brief.", challengeReference: "pilot clinics seldom convert to paid contracts" },
     });
     run = await advance(runVcTurn(run, client(rebuttal), registry()));
     const vcMessages = run.messages.filter((m) => m.speaker === "vc");
@@ -249,12 +256,12 @@ describe("VC rebuttal", () => {
       vcJson("MAYBE", 50, {
         changed: false,
         changeReason: "Holds.",
-        fields: { challengeReference: "something never said" },
+        fields: { challengeAnswer: "The challenge is answered from the brief.", challengeReference: "something never said" },
       }),
       vcJson("PASS", 30, {
         changed: false,
         changeReason: "Holds.",
-        fields: { challengeReference: "pilot clinics convert to paid" },
+        fields: { challengeAnswer: "The challenge is answered from the brief.", challengeReference: "pilot clinics convert to paid" },
       }),
     ];
     for (const raw of bad) {
@@ -273,7 +280,7 @@ describe("VC founder response", () => {
     const rebuttal = vcJson("MAYBE", 50, {
       changed: false,
       changeReason: "The challenge does not move my score.",
-      fields: { challengeReference: "pilot clinics convert to paid" },
+      fields: { challengeAnswer: "The challenge is answered from the brief.", challengeReference: "pilot clinics convert to paid" },
     });
     run = await advance(runVcTurn(run, client(rebuttal), registry()));
     for (const role of SPECIALIST_ROLES) {

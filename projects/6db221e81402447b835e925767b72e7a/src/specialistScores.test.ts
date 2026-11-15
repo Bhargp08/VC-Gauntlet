@@ -19,7 +19,7 @@ function response(field: string, score: unknown, changed = false) {
     assumptions: [{ statement: "Payment intent is untested.", grounding: "assumption" }],
     risks: ["The buyer may not switch."],
     positionLabel: "skeptical",
-    fields: score === undefined ? {} : { [field]: score },
+    fields: { challengeAnswer: "The buyer has not switched yet.", ...(score === undefined ? {} : { [field]: score }) },
     changed,
     changeReason: changed ? "The challenge weakened the assumption." : "The evidence did not change.",
   });

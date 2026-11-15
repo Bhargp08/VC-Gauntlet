@@ -7,6 +7,13 @@ import { buildGenerationPrompt, type ModelClient } from "./provider";
 import { handleDebateApi, storeRun } from "./server";
 import { COMPETITOR_INSTRUCTIONS, registerCompetitorAgent, runCompetitorTurn } from "./competitor";
 
+
+function answered(raw: string): string {
+  const parsed = JSON.parse(raw) as { changed?: unknown; fields?: Record<string, unknown> };
+  if (parsed.changed === undefined) return raw;
+  return JSON.stringify({ ...parsed, fields: { challengeAnswer: "The challenge is answered from the brief.", ...parsed.fields } });
+}
+
 function newRun(idea = "Clinic intake copilot"): DebateRun {
   const brief = validateBrief({
     idea,
@@ -112,7 +119,7 @@ function fill(run: DebateRun, role: (typeof SPECIALIST_ROLES)[number]): DebateRu
           changed: started.value.lock?.stage === "rebuttal" ? false : undefined,
           changeReason: started.value.lock?.stage === "rebuttal" ? "Holds." : undefined,
         });
-  const done = completeTurn(started.value, raw);
+  const done = completeTurn(started.value, answered(raw));
   if (!done.ok) throw new Error(done.error.message);
   return done.value;
 }
@@ -294,7 +301,7 @@ describe("Competitor rebuttal", () => {
     const rebuttal = cardJson("REAL_WEDGE", 8, {
       changed: true,
       changeReason: "The challenge showed the incumbent does not own this channel.",
-      fields: { challengeReference: "clinics leave software they already pay for" },
+      fields: { challengeAnswer: "The challenge is answered from the brief.", challengeReference: "clinics leave software they already pay for" },
     });
     const model = client(rebuttal);
     run = await advance(runCompetitorTurn(run, model, registry()));
@@ -318,7 +325,7 @@ describe("Competitor rebuttal", () => {
     const rebuttal = cardJson("REAL_WEDGE", 8, {
       changed: true,
       changeReason: "The challenge showed the incumbent does not own this channel.",
-      fields: { challengeReference: "clinics leave software they currently pay for" },
+      fields: { challengeAnswer: "The challenge is answered from the brief.", challengeReference: "clinics leave software they currently pay for" },
     });
     run = await advance(runCompetitorTurn(run, client(rebuttal), registry()));
     const messages = run.messages.filter((message) => message.speaker === "competitor");
@@ -334,12 +341,12 @@ describe("Competitor rebuttal", () => {
       cardJson("COPYABLE_FEATURE", 3, {
         changed: false,
         changeReason: "Holds.",
-        fields: { challengeReference: "something never said" },
+        fields: { challengeAnswer: "The challenge is answered from the brief.", challengeReference: "something never said" },
       }),
       cardJson("REAL_WEDGE", 8, {
         changed: false,
         changeReason: "Holds.",
-        fields: { challengeReference: "clinics leave software they already pay for" },
+        fields: { challengeAnswer: "The challenge is answered from the brief.", challengeReference: "clinics leave software they already pay for" },
       }),
     ];
     for (const raw of bad) {
@@ -358,7 +365,7 @@ describe("Competitor founder response", () => {
     const rebuttal = cardJson("COPYABLE_FEATURE", 3, {
       changed: false,
       changeReason: "The challenge does not move the score.",
-      fields: { challengeReference: "clinics leave software they already pay for" },
+      fields: { challengeAnswer: "The challenge is answered from the brief.", challengeReference: "clinics leave software they already pay for" },
     });
     run = await advance(runCompetitorTurn(run, client(rebuttal), registry()));
     for (const role of SPECIALIST_ROLES) {

@@ -85,9 +85,12 @@ function specialist(role: RoleId, position: string, stage: "assessment" | "rebut
     assumptions: [{ statement: `${role} demand beyond the brief is unproven.`, grounding: "assumption" }],
     risks: [`${role} channel may not repeat.`],
     positionLabel: role === "competitor" ? "COPYABLE_FEATURE" : position,
-    fields: role === "vc" ? vcFields : role === "competitor" ? competitorFields : role === "red_team"
-      ? { targetedRoles: [...SPECIALIST_ROLES], questions: ["Which switching claim is evidenced?"] }
-      : {},
+    fields: {
+      ...(role === "vc" ? vcFields : role === "competitor" ? competitorFields : role === "red_team"
+        ? { targetedRoles: [...SPECIALIST_ROLES], questions: ["Which switching claim is evidenced?"] }
+        : {}),
+      ...(stage === "rebuttal" ? { challengeAnswer: `${role} answers from the brief's switching evidence.` } : {}),
+    },
     changed: stage === "rebuttal" ? changed : undefined,
     changeReason: stage === "rebuttal" ? "The challenge did not add new evidence." : undefined,
   });
@@ -664,6 +667,19 @@ describe("Chair concession attribution", () => {
   });
 });
 
+/** A legacy record whose rebuttal predates the required challengeAnswer field. */
+function withoutAnswer(run: DebateRun, role: (typeof SPECIALIST_ROLES)[number]): DebateRun {
+  return {
+    ...run,
+    messages: run.messages.map((message) => {
+      if (message.speaker !== role || message.stage !== "rebuttal" || !message.envelope) return message;
+      const fields = { ...message.envelope.fields };
+      delete fields.challengeAnswer;
+      return { ...message, envelope: { ...message.envelope, fields } };
+    }),
+  };
+}
+
 function challengedRun(answers: Partial<Record<(typeof SPECIALIST_ROLES)[number], string>>): DebateRun {
   let run = createRun(brief());
   for (const role of SPECIALIST_ROLES) {
@@ -688,8 +704,9 @@ function challengedRun(answers: Partial<Record<(typeof SPECIALIST_ROLES)[number]
   }));
   for (const role of SPECIALIST_ROLES) {
     const rebuttal = JSON.parse(specialist(role, role === "vc" ? "MAYBE" : "skeptical", "rebuttal")) as { fields: Record<string, unknown> };
-    if (answers[role]) rebuttal.fields.challengeAnswer = answers[role];
+    rebuttal.fields.challengeAnswer = answers[role] ?? "placeholder";
     run = fill(run, role, JSON.stringify(rebuttal));
+    if (!answers[role]) run = withoutAnswer(run, role);
   }
   const requested = requestVerdict(run);
   if (!requested.ok) throw new Error(requested.error.message);
@@ -756,6 +773,21 @@ describe("Chair review of Red Team challenges", () => {
     }));
     expect(wrong.ok).toBe(false);
     if (!wrong.ok) expect(wrong.message).toMatch(/VC rebuttal answered its challenge/);
+  });
+
+  it("accepts plural and role-word names such as VCs, investor, and engineering", () => {
+    const run = challengedRun(ALL_ANSWERED);
+    for (const [fundabilityReason, buildabilityReason] of [
+      ["VCs got no answer on renewal after the audit.", "Engineering never showed calls fail safely."],
+      ["The investor answer on renewal was thin.", "The engineers gave no fallback evidence."],
+    ]) {
+      const result = normalizeChairPayload(run, review(["weak", "answered", "answered", "weak"], { fundabilityReason, buildabilityReason }));
+      expect(result.ok, result.ok ? "" : result.message).toBe(true);
+    }
+    const unnamed = normalizeChairPayload(run, review(["weak", "answered", "answered", "answered"], {
+      fundabilityReason: "Renewal after the audit is unproven.",
+    }));
+    expect(unnamed.ok).toBe(false);
   });
 
   it("requires four review entries and shows every challenge and answer in the Chair dossier", async () => {

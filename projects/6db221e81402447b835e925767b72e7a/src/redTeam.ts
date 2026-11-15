@@ -25,7 +25,7 @@ import {
   type DebateRun,
 } from "./debate";
 import { buildGenerationPrompt, sharedRegistry, type ModelClient } from "./provider";
-import { hasAnchor } from "./textMatch";
+import { hasAnchor, normalizeForMatch } from "./textMatch";
 
 export const RED_TEAM_INSTRUCTIONS = `You are the Red Team in VC Gauntlet. You do not pitch the startup and you do not issue a verdict. Your only job is to challenge the decision each specialist actually made: its conclusion and its score. Argue the strongest concrete case that the decision is wrong. Do not audit how the agent reasoned, and do not grade its process.
 
@@ -42,12 +42,12 @@ Never propose a score, a number, or a replacement position for any agent. Only t
 Return JSON with summary, rationale, assumptions, risks, positionLabel, and fields. summary is one sentence. If any specialist assessment is missing, summary must name each missing role and include the phrase "not a complete committee review"; otherwise do not use that phrase. positionLabel is "challenge" when the review is complete and "partial" when it is not.
 
 fields.challengeStatus, challengeTarget, challengeSource, challengeDecision, challengeCounterCase, challengeEvidence, challengeEvidenceNote, challengeQuestion, and challengeUnavailable are arrays of exactly four strings. Slots are permanently assigned in this order: vc, customer, competitor, engineer. challengeTarget must be ["vc", "customer", "competitor", "engineer"]. Every supplied specialist gets exactly one challenge.
-- substantive (the assessment was supplied): challengeStatus "substantive"; challengeSource is that assessment's id; challengeDecision is a verbatim quote of at least 8 characters of that agent's conclusion, taken from its assessment; challengeCounterCase gives a concrete mechanism for why that decision is wrong, naming who does what and why it breaks the decision, never a general "this could fail"; challengeEvidence labels the counter-case as founder_provided, supported_evidence, assumption, or unknown; challengeEvidenceNote is "none" unless challengeEvidence is supported_evidence, which needs a note naming what the founder or a supplied observation actually showed; challengeQuestion is the one question the agent must answer in its rebuttal, one line ending with a question mark; challengeUnavailable is "unavailable".
+- substantive (the assessment was supplied): challengeStatus "substantive"; challengeSource is that assessment's id; challengeDecision quotes that agent's decision: copy the slot's "conclusion to quote" verbatim, or another phrase of at least 8 characters copied from that assessment, or the slot's exact position label; challengeCounterCase gives a concrete mechanism for why that decision is wrong, naming who does what and why it breaks the decision, never a general "this could fail"; challengeEvidence labels the counter-case as founder_provided, supported_evidence, assumption, or unknown; challengeEvidenceNote is "none" unless challengeEvidence is supported_evidence, which needs a note naming what the founder or a supplied observation actually showed; challengeQuestion is the one question the agent must answer in its rebuttal, one line ending with a question mark; challengeUnavailable is "unavailable".
 - unavailable (only when that assessment is missing): challengeStatus "unavailable"; keep challengeTarget as the assigned role; challengeSource, challengeDecision, challengeCounterCase, challengeEvidence, challengeEvidenceNote, and challengeQuestion are "unavailable"; challengeUnavailable says the assessment is missing.
 
 fields.competitorAngle is "incumbent_response" or "upside" as described above, or "unavailable" when the Competitor assessment is missing.
 
-fields.biggestRiskTarget, biggestRiskDecision, and biggestRiskWhy name the one decision across all agents you think is most wrong: biggestRiskTarget is a supplied role, biggestRiskDecision is a verbatim quote of that agent's conclusion, and biggestRiskWhy says why it is the most wrong decision on the committee.
+fields.biggestRiskTarget, biggestRiskDecision, and biggestRiskWhy name the one decision across all agents you think is most wrong: biggestRiskTarget is a supplied role, biggestRiskDecision quotes that agent's decision under the same rule as challengeDecision, and biggestRiskWhy says why it is the most wrong decision on the committee.
 
 fields.missingAssessments lists absent role ids in order vc, customer, competitor, engineer. fields.reviewComplete is true only when none are missing.
 assumptions use founder_provided, supported_evidence, assumption, or unknown. supported_evidence needs evidenceNote and only for facts the founder or a cited observation actually supplied. A simulated or hypothetical customer is not observed willingness to pay, a stated intention to pay is not payment, ability to copy a feature is not proof of displacement, and an unsourced market size or payment claim is not supported evidence. risks is a non-empty array.`;
@@ -86,6 +86,8 @@ export interface AssessmentSource {
   role: SpecialistRole;
   positionLabel: string;
   score?: number;
+  /** The specialist's own conclusion sentence (its summary); the default quote for its decision. */
+  conclusion?: string;
   text: string;
 }
 
@@ -148,7 +150,7 @@ function text(value: unknown): string {
 function oneSentence(value: string): boolean {
   const trimmed = value.trim();
   if (!trimmed || /[\r\n]/.test(trimmed)) return false;
-  const marks = trimmed.match(/[.!?]/g) ?? [];
+  const marks = trimmed.replace(/(?<=\d)\.(?=\d)/g, "").match(/[.!?]/g) ?? [];
   return marks.length === 1 && /[.!?]$/.test(trimmed);
 }
 
@@ -160,6 +162,40 @@ function roleFrom(value: string): SpecialistRole | null {
 
 function blob(source: AssessmentSource): string {
   return [source.positionLabel, source.score ?? "", source.text].join("\n");
+}
+
+const MIN_QUOTE_LENGTH = 8;
+
+function bare(value: string): string {
+  return normalizeForMatch(value).replace(/[^a-z0-9/ ]+/g, " ").replace(/\s+/g, " ").trim();
+}
+
+/** The quote the prompt offers for a slot: the conclusion sentence, or the label and score when that is too short. */
+function conclusionOf(source: AssessmentSource): string {
+  const sentence = (source.conclusion ?? source.text.split("\n")[0] ?? "").trim();
+  if (normalizeForMatch(sentence).length >= MIN_QUOTE_LENGTH) return sentence;
+  return source.score === undefined ? source.positionLabel : `${source.positionLabel}, ${scoreText(source)}`;
+}
+
+/**
+ * Whether a decision quote is drawn from this specialist: its exact position label (with or
+ * without its own score), its offered conclusion, or a phrase of 8+ characters from its
+ * assessment, matched exactly or as a close paraphrase.
+ */
+function quotesDecision(source: AssessmentSource, quote: string): boolean {
+  const said = bare(quote);
+  if (!said) return false;
+  const label = bare(source.positionLabel);
+  const withScore = source.score === undefined
+    ? []
+    : [`${label} ${source.score}`, `${label} ${source.score}/${SPECIALIST_SCORE_SPECS[source.role].max}`];
+  if (label && [label, ...withScore].includes(said)) return true;
+  if (bare(conclusionOf(source)) === said) return true;
+  return hasAnchor(`${blob(source)}\n${source.conclusion ?? ""}`, quote);
+}
+
+function quoteRule(source: AssessmentSource): string {
+  return `copy its conclusion "${conclusionOf(source)}", another phrase of at least ${MIN_QUOTE_LENGTH} characters from its assessment, or its exact position label "${source.positionLabel}"`;
 }
 
 function forbidden(value: unknown): boolean {
@@ -191,14 +227,22 @@ const SCORE_MENTIONS = [
 ];
 
 /**
- * Whether prose puts a score number on an agent other than the one it already recorded. The
- * Red Team may restate the challenged agent's own score; any other score-like number is a
- * proposed score, which only the challenged agent may set.
+ * Whether prose puts a score-like number on an agent that no specialist recorded. The Red Team
+ * may quote any specialist's real recorded score; any other number is a proposed score, which
+ * only the challenged agent may set in its rebuttal.
  */
 function proposesScore(prose: string, allowed: readonly number[]): boolean {
   return SCORE_MENTIONS.some((pattern) =>
     [...prose.matchAll(pattern)].some((match) => Number(match[1]) <= 100 && !allowed.includes(Number(match[1]))),
   );
+}
+
+function claimText(assumptions: unknown): string[] {
+  if (!Array.isArray(assumptions)) return [];
+  return assumptions.flatMap((item) => {
+    const record = asRecord(item);
+    return record ? [text(record.statement), text(record.evidenceNote)] : [];
+  });
 }
 
 function sharedSentences(assessments: AssessmentSource[]): string[] {
@@ -219,13 +263,26 @@ function sharedSentences(assessments: AssessmentSource[]): string[] {
   return found;
 }
 
-function showsPayment(value: string): boolean {
-  const affirmative = value.replace(
-    /\b(?:nobody|no one|none|not|never|no \w+|hasn't|haven't|has not|have not)\b[^.;]{0,30}?\b(?:paid|prepaid|purchased)\b/gi,
-    "",
-  );
-  return /\bpaid\b|\bprepaid\b|signed a paid|purchased/i.test(affirmative);
+const PAYMENT_WORD = String.raw`(?:paid|prepaid|purchased|pays|bought)`;
+const NEGATED_PAYMENT = new RegExp(
+  [
+    String.raw`\b(?:nobody|no one|none|no \w+)\s+(?:\w+\s+)?(?:has|have|had)\s+(?:yet\s+|ever\s+)?${PAYMENT_WORD}\b`,
+    String.raw`\b(?:nobody|no one|none|never)\s+(?:yet\s+|ever\s+)?${PAYMENT_WORD}\b`,
+    String.raw`\b(?:has|have|had|did|does|do|is|was|were)\s+not\s+(?:yet\s+|ever\s+|been\s+)?${PAYMENT_WORD}\b`,
+    String.raw`\b(?:hasn't|haven't|hadn't|didn't|isn't|wasn't|weren't)\s+(?:yet\s+|ever\s+|been\s+)?${PAYMENT_WORD}\b`,
+    String.raw`\bnot\s+(?:yet\s+)?${PAYMENT_WORD}\b`,
+    String.raw`\bunpaid\b`,
+  ].join("|"),
+  "gi",
+);
+
+/** Whether text affirms a payment; a negation counts only when it directly governs the payment verb. */
+export function showsPayment(value: string): boolean {
+  const affirmative = value.replace(NEGATED_PAYMENT, "");
+  return /\bpaid\b|\bprepaid\b|signed a paid|\bpurchased\b/i.test(affirmative);
 }
+
+const STATED_INTENT = /\bsaid (?:they|he|she) would pay\b|\bwould pay\b|\bintend(?:s|ed)? to pay\b|\bpromised to pay\b/i;
 
 /** Why a statement labeled supported_evidence cannot carry that label, or null when it can. */
 function supportedEvidenceConflict(request: RedTeamRequest, statement: string, note: string): string | null {
@@ -255,7 +312,7 @@ function supportedEvidenceConflict(request: RedTeamRequest, statement: string, n
   ) {
     return "An unsupported refusal-to-pay claim cannot be labeled supported evidence.";
   }
-  if (/said (?:they|he|she) would pay|would pay|intend(?:s|ed)? to pay|promised to pay/i.test(statement) &&
+  if (STATED_INTENT.test(statement) &&
       !showsPayment(`${combined} ${request.founderDefense ?? ""}`)) {
     return "A stated intention to pay is not supported evidence of payment.";
   }
@@ -314,7 +371,7 @@ function slotAssignment(request: RedTeamRequest, role: SpecialistRole, index: nu
   const source = request.assessments.find((item) => item.role === role);
   if (!source) return `Slot ${index + 1}: ${role}; source id: unavailable (assessment missing)`;
   const field = SPECIALIST_SCORE_SPECS[role].field;
-  const line = `Slot ${index + 1}: ${role}; source id: ${source.id}; decision: ${source.positionLabel}, ${field} ${scoreText(source)}`;
+  const line = `Slot ${index + 1}: ${role}; source id: ${source.id}; conclusion to quote: "${conclusionOf(source)}"; position label: ${source.positionLabel}; ${field} ${scoreText(source)}`;
   if (role !== "competitor" || source.score === undefined) return line;
   const angle = competitorChallengeAngle(source.score);
   return `${line}; competitorAngle must be "${angle}": argue ${ANGLE_TEXT[angle]}`;
@@ -343,6 +400,7 @@ export function assessmentFromMessage(message: DebateMessage): AssessmentSource 
     role: message.speaker,
     positionLabel: envelope.positionLabel,
     ...(score === null ? {} : { score }),
+    conclusion: envelope.summary,
     text: body,
   };
 }
@@ -431,7 +489,7 @@ function normalize(request: RedTeamRequest, parsed: unknown): RedTeamResult | { 
     }
   }
   const recordedScores = request.assessments.flatMap((source) => (source.score === undefined ? [] : [source.score]));
-  if (proposesScore(summary, recordedScores)) {
+  if (proposesScore([summary, ...risks, ...claimText(record.assumptions)].join("\n"), recordedScores)) {
     return invalid("Red Team cannot propose a score for another agent.");
   }
 
@@ -493,8 +551,8 @@ function normalize(request: RedTeamRequest, parsed: unknown): RedTeamResult | { 
     if (ids.get(sourceIds[i]) !== supplied) {
       return invalid("A challenge source is outside the supplied assessments or names the wrong role.");
     }
-    if (!hasAnchor(blob(supplied), decision[i])) {
-      return invalid(`The ${ROLE_LABEL[assigned]} challenge must quote that agent's conclusion verbatim.`);
+    if (!quotesDecision(supplied, decision[i])) {
+      return invalid(`The ${ROLE_LABEL[assigned]} challengeDecision must quote that agent's decision: ${quoteRule(supplied)}.`);
     }
     if (counterCase[i].length < 40) {
       return invalid(`The ${ROLE_LABEL[assigned]} challenge needs a concrete counter-case mechanism.`);
@@ -517,8 +575,7 @@ function normalize(request: RedTeamRequest, parsed: unknown): RedTeamResult | { 
     if (/[\r\n]/.test(question[i]) || question[i].length < 12 || !question[i].endsWith("?")) {
       return invalid(`The ${ROLE_LABEL[assigned]} challenge must end with one question for the rebuttal.`);
     }
-    const allowed = supplied.score === undefined ? [] : [supplied.score];
-    if (proposesScore(`${counterCase[i]}\n${question[i]}`, allowed)) {
+    if (proposesScore(`${counterCase[i]}\n${question[i]}\n${evidenceNote[i]}`, recordedScores)) {
       return invalid("Red Team cannot propose a score for another agent.");
     }
     challenges.push({
@@ -557,12 +614,12 @@ function normalize(request: RedTeamRequest, parsed: unknown): RedTeamResult | { 
     return invalid("The biggest risk must name a supplied specialist.");
   }
   const riskDecision = text(fields.biggestRiskDecision);
-  if (!hasAnchor(blob(riskSource), riskDecision)) {
-    return invalid("The biggest risk must quote that agent's conclusion verbatim.");
+  if (!quotesDecision(riskSource, riskDecision)) {
+    return invalid(`biggestRiskDecision must quote the ${ROLE_LABEL[riskTarget]}'s decision: ${quoteRule(riskSource)}.`);
   }
   const riskWhy = text(fields.biggestRiskWhy);
   if (riskWhy.length < 20) return invalid("The biggest risk must say why that decision is the most wrong.");
-  if (proposesScore(riskWhy, riskSource.score === undefined ? [] : [riskSource.score])) {
+  if (proposesScore(riskWhy, recordedScores)) {
     return invalid("Red Team cannot propose a score for another agent.");
   }
 
