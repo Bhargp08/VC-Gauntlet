@@ -669,6 +669,7 @@ function spec(
   summary: string,
   changeReason: string | null,
   rationale = summary,
+  changed = stage === "rebuttal",
 ): RoleEnvelope {
   return {
     schemaVersion: 1,
@@ -681,7 +682,7 @@ function spec(
       : [],
     risks: role === "engineer" ? ["Evidence normalization may slip the first delivery."] : [],
     positionLabel,
-    changed: stage === "rebuttal",
+    changed: stage === "rebuttal" && changed,
     changeReason,
     fields,
     decision: null,
@@ -773,7 +774,7 @@ export const demoRun: DebateRun = {
     message("b1", "vc", "rebuttal", "The initial market is narrower than the headline TAM suggests.", spec("vc", "rebuttal", "MAYBE", { score: 71, report: "The rebuttal narrows the buyer to compliance leads and cuts the score.", strongestInvestmentCase: "Compliance leads already feel the pain.", biggestFundabilityRisk: "Renewal after the audit is unproven.", challengeAnswer: "Renewal is unproven: only clinics facing a recurring audit cycle would pay twice, which narrows the buyer and cuts the score." }, "The initial market is narrower than the headline TAM suggests.", "The initial wedge is smaller than the headline market."), `${time}01:25.000Z`),
     message("b2", "customer", "rebuttal", "The proof is strongest when tied to a scheduled compliance event.", spec("customer", "rebuttal", "Payment only holds when an audit date is already booked.", { adoptionScore: 60, report: "Payment is plausible only when an audit date is already on the calendar.", challengeAnswer: "No clinic has paid yet; payment is plausible only when an audit date is already booked." }, "The proof is strongest when tied to a scheduled compliance event.", "Urgency depends on a concrete audit deadline."), `${time}01:41.000Z`),
     message("b3", "competitor", "rebuttal", "Workflow depth can protect the wedge, but it must arrive quickly.", spec("competitor", "rebuttal", "WATCH", { threatScore: 70, report: "The bundling threat is higher once the first workflow is only an export.", challengeAnswer: "Nothing yet: the evidence workflow must hold audit history the EHR does not store, and it does not today." }, "Workflow depth can protect the wedge, but it must arrive quickly.", "The bundling threat grew after the challenge."), `${time}01:59.000Z`),
-    message("b4", "engineer", "rebuttal", "The connector scope still holds at a narrow first integration.", spec("engineer", "rebuttal", "The connector scope still holds at a narrow integration.", { feasibilityScore: 80, report: "The pilot is limited to clinics on the one supported EHR, so the build plan is unchanged.", challengeAnswer: "The pilot is scoped to clinics on the one supported EHR." }, "The connector scope still holds at a narrow first integration.", "Pilots are limited to clinics on the supported EHR, so the original estimate stands."), `${time}02:05.000Z`),
+    message("b4", "engineer", "rebuttal", "The connector scope still holds at a narrow first integration.", spec("engineer", "rebuttal", "One connector is buildable; normalization is the hard part.", { feasibilityScore: 80, report: "The pilot is limited to clinics on the one supported EHR, so the build plan is unchanged.", challengeAnswer: "The pilot is scoped to clinics on the one supported EHR." }, "The connector scope still holds at a narrow first integration.", "Pilots are limited to clinics on the supported EHR, so the original estimate stands.", "The connector scope still holds at a narrow first integration.", false), `${time}02:05.000Z`),
     message("c1", "chair", "verdict", "PIVOT: prove a paid compliance wedge before pursuing the broader operations platform.", {
       schemaVersion: 1,
       role: "chair",
