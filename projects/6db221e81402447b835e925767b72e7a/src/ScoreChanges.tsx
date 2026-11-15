@@ -10,17 +10,14 @@ export function ScoreMove({ agent }: { agent: AgentView }) {
   return <span className={`score-move ${delta === 0 ? "flat" : delta > 0 ? "up" : "down"}`}>{agent.initialScore} <b>→</b> {agent.finalScore} <em>{delta === 0 ? "—" : delta > 0 ? "↑" : "↓"}</em><small>/{agent.scale}</small></span>;
 }
 
-/** A position the Red Team named for revision, drawn on the bar without implying a new score. */
-export type BarMarker = { position: number; label: string };
-
-function Track({ agent, score, marker }: { agent: AgentView; score: number; marker?: BarMarker | null }) {
+function Track({ agent, score }: { agent: AgentView; score: number }) {
   const pct = Math.max(0, Math.min(100, (score / agent.scale) * 100));
-  return <i>{marker && marker.position <= agent.scale ? <span className="bar-tick" style={{ left: `${Math.max(0, Math.min(100, (marker.position / agent.scale) * 100))}%` }} title={marker.label} aria-hidden="true" /> : null}<b style={{ width: `${pct}%` }} /></i>;
+  return <i><b style={{ width: `${pct}%` }} /></i>;
 }
 
-export function ScoreBars({ agent, marker }: { agent: AgentView; marker?: BarMarker | null }) {
+export function ScoreBars({ agent }: { agent: AgentView }) {
   if (agent.initialScore == null || agent.finalScore == null) {
     return <div className="fallback-score">{agent.initialScore != null && <strong>{agent.initialScore}/{agent.scale}</strong>}<ScoreMove agent={agent} />{agent.movement === "pending" ? <small>Final score is not in yet</small> : <small>Score unavailable in this run</small>}</div>;
   }
-  return <div className="score-bars"><div><span>Initial</span><Track agent={agent} score={agent.initialScore} marker={marker} /><strong>{agent.initialScore}/{agent.scale}</strong></div><div><span>Final</span><Track agent={agent} score={agent.finalScore} marker={marker} /><strong>{agent.finalScore}/{agent.scale}</strong></div><ScoreMove agent={agent} /></div>;
+  return <div className="score-bars"><div><span>Initial</span><Track agent={agent} score={agent.initialScore} /><strong>{agent.initialScore}/{agent.scale}</strong></div><div><span>Final</span><Track agent={agent} score={agent.finalScore} /><strong>{agent.finalScore}/{agent.scale}</strong></div><ScoreMove agent={agent} /></div>;
 }

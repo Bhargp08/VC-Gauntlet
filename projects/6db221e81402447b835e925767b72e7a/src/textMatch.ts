@@ -61,14 +61,3 @@ export function hasAnchor(text: string, anchor: string): boolean {
   }
   return false;
 }
-
-const NEAR_IDENTICAL_THRESHOLD = 0.9;
-
-/**
- * Whether two strings are the same claim restated (identical, or trivially reworded), as
- * opposed to two genuinely different claims. Two anchors this close can never be opposing
- * sides of a contradiction, whatever their surrounding context says.
- */
-export function isNearIdentical(a: string, b: string): boolean {
-  return similarity(normalizeForMatch(a), normalizeForMatch(b)) >= NEAR_IDENTICAL_THRESHOLD;
-}

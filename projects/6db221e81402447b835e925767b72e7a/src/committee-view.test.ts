@@ -48,16 +48,17 @@ describe("committee view adapter", () => {
     expect(view.confidence).toBe(76);
     expect(view.specialists).toHaveLength(4);
     expect(view.stats[0].value).toBe(String(demoRun.messages.filter((message) => message.envelope).length));
-    expect(view.network.edges).toHaveLength(3);
-    expect(view.challenges.map((challenge) => challenge.claim)).toEqual([
-      "A budgeted audit week is not a venture-scale buyer.",
-      "Interest before an audit is not willingness to pay.",
-      "A checklist bundle is not a durable wedge.",
+    expect(view.network.edges).toHaveLength(4);
+    expect(view.challenges.map((challenge) => challenge.decision)).toEqual([
+      "Real pain, but the buyer is too broad for a venture check.",
+      "Operators would pay if this removes the audit scramble.",
+      "An EHR vendor ships this checklist in a sprint.",
+      "The integration path is feasible with a narrow first connector.",
     ]);
     expect(view.decisionCards.some((card) => card.title === "Recommended pivot")).toBe(true);
   });
 
-  it("exposes every recorded rebuttal independently of historical three-role challenges", () => {
+  it("exposes every recorded rebuttal independently of which slots were challenged", () => {
     const engineer = { ...demoRun.messages.find((message) => message.speaker === "engineer")!,
       id: "engineer-rebuttal", stage: "rebuttal" as const,
       body: "The connector estimate now includes normalization.",
@@ -66,7 +67,11 @@ describe("committee view adapter", () => {
         changed: true, changeReason: "The connector requires a production data test.",
       }),
     };
-    const withoutExistingRebuttal = demoRun.messages.filter((message) => !(message.speaker === "engineer" && message.stage === "rebuttal"));
+    const withoutExistingRebuttal = demoRun.messages
+      .filter((message) => !(message.speaker === "engineer" && message.stage === "rebuttal"))
+      .map((message) => message.speaker === "red_team" ? { ...message, envelope: { ...message.envelope!, fields: {
+        ...message.envelope!.fields, challengeStatus: ["substantive", "substantive", "substantive", "unavailable"],
+      } } } : message);
     const view = toCommitteeView({ ...demoRun, messages: [...withoutExistingRebuttal, engineer] });
     expect(view.challenges.map((challenge) => challenge.target.id)).toEqual(["vc", "customer", "competitor"]);
     expect(view.rebuttals.map((reply) => reply.agent.id)).toEqual(["vc", "customer", "competitor", "engineer"]);
@@ -74,7 +79,7 @@ describe("committee view adapter", () => {
       targeted: false, pending: false, response: "The connector estimate now includes normalization.",
     });
     expect(toCommitteeView(demoRun).rebuttals.find((reply) => reply.agent.id === "engineer")).toMatchObject({
-      pending: false, targeted: false, response: "The connector scope still holds at a narrow first integration.",
+      pending: false, targeted: true, response: "The connector scope still holds at a narrow first integration.",
     });
   });
 
@@ -168,8 +173,8 @@ describe("committee view adapter", () => {
           envelope: envelope("red_team", "challenge", {
             challengeStatus: ["substantive", "unavailable", "substantive"],
             challengeTarget: ["vc", "unavailable", "engineer"],
-            challengeClaim: ["Shared summary must not be copied.", "unavailable", "The build plan skips the integration."],
-            challengeWhy: ["Score assumes a buyer.", "unavailable", "No connector is named."],
+            challengeDecision: ["Shared summary must not be copied.", "unavailable", "The build plan skips the integration."],
+            challengeCounterCase: ["Score assumes a buyer.", "unavailable", "No connector is named."],
           }, { summary: "One summary for the whole review" }),
         },
         {
@@ -183,7 +188,7 @@ describe("committee view adapter", () => {
       ],
     }));
     expect(view.challenges.map((challenge) => challenge.slot)).toEqual([0, 2]);
-    expect(view.challenges.map((challenge) => challenge.claim)).toEqual([
+    expect(view.challenges.map((challenge) => challenge.decision)).toEqual([
       "Shared summary must not be copied.",
       "The build plan skips the integration.",
     ]);
@@ -193,16 +198,34 @@ describe("committee view adapter", () => {
     expect(view.network.edges.map((edge) => edge.label)).toEqual(["-8", "pending"]);
   });
 
-  it("keeps declined slots and the named revision instead of dropping them", () => {
+  it("shows each challenged decision with its recorded score, question, answer, and the biggest risk", () => {
     const view = toCommitteeView(demoRun);
+    expect(view.challengeSlots.map((slot) => slot.status)).toEqual(["substantive", "substantive", "substantive", "substantive"]);
+    const customer = view.challengeSlots[1];
+    expect(customer.target?.id).toBe("customer");
+    expect(customer.decision).toBe("Operators would pay if this removes the audit scramble.");
+    expect(customer.scoreLabel).toBe("adoptionScore 80/100");
+    expect(customer.counterCase).toContain("sunk cost");
+    expect(customer.evidence).toBe("assumption");
+    expect(customer.question).toBe("Which clinic has paid, or committed budget, before an audit date was set?");
+    expect(customer.answer).toBe("No clinic has paid yet; payment is plausible only when an audit date is already booked.");
+    expect(view.biggestRisk?.target?.id).toBe("customer");
+    expect(view.biggestRisk?.decision).toBe("Operators would pay if this removes the audit scramble.");
+    expect(view.biggestRisk?.why).toContain("paying clinic");
+  });
+
+  it("keeps a slot for a missing assessment with its reason instead of dropping it", () => {
+    const copy = structuredClone(demoRun);
+    const fields = copy.messages.find((message) => message.speaker === "red_team")!.envelope!.fields;
+    (fields.challengeStatus as string[])[3] = "unavailable";
+    (fields.challengeUnavailable as string[])[3] = "The Engineer assessment is missing.";
+    const view = toCommitteeView(copy);
     expect(view.challenges).toHaveLength(3);
-    expect(view.challengeSlots.map((slot) => slot.status)).toEqual(["substantive", "substantive", "substantive", "unavailable"]);
     expect(view.challengeSlots[3].target?.id).toBe("engineer");
-    expect(view.challengeSlots[3].claim).toBeNull();
-    expect(view.challengeSlots[3].reason).toContain("one named connector");
+    expect(view.challengeSlots[3].decision).toBeNull();
+    expect(view.challengeSlots[3].scoreLabel).toBeNull();
+    expect(view.challengeSlots[3].reason).toBe("The Engineer assessment is missing.");
     expect(view.rebuttals.find((reply) => reply.agent.id === "engineer")?.targeted).toBe(false);
-    expect(view.revision).toMatchObject({ warranted: true, position: "80", positionScore: 80 });
-    expect(view.revision?.target?.id).toBe("customer");
   });
 
   it("separates opening reasoning from the rebuttal reason", () => {
@@ -235,7 +258,7 @@ describe("committee view adapter", () => {
   it("does not invent a verdict detail before the Chair records one", () => {
     const view = toCommitteeView(run({ phase: "assessments", messages: [] }));
     expect(view.verdictDetail).toBeNull();
-    expect(view.revision).toBeNull();
+    expect(view.biggestRisk).toBeNull();
     expect(view.challengeSlots).toHaveLength(0);
   });
 

@@ -136,14 +136,32 @@ describe("integrated debate regressions", () => {
     let prompt = "";
     vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
       prompt = JSON.parse(String(init.body)).messages[1].content;
-      const unavailable = Object.fromEntries(["challengeStatus", "challengeTarget", "challengeSource", "challengeClaim", "challengeAnchor", "challengeWhy", "challengeMust", "challengeFlawType", "challengeSupportsScore"].map((key) => [key, Array(4).fill("unavailable")]));
-      return response(raw("red_team", undefined, { summary: "Payment and integration evidence remain provisional.", fields: {
-        ...unavailable, challengeTarget: [...SPECIALIST_ROLES], challengeUnavailable: Array(4).fill("No further supportable challenge was supplied."),
-        contradictionStatus: "none", contradictionAgents: [], contradictionSources: [], contradictionAnchors: [],
-        contradictionExplanation: "There is no contradiction in the supplied claims.",
-        unansweredQuestion: "Will the target buyer pay a stated price after using the current workaround?",
-        revisionWarranted: false, revisionTarget: "unavailable", revisionPosition: "unavailable",
-        revisionReason: "The supplied positions are already explicitly provisional.", missingAssessments: [], reviewComplete: true,
+      const ids = SPECIALIST_ROLES.map((role) => prompt.match(new RegExp(`Slot \\d: ${role}; source id: ([^;]+);`))![1]);
+      return response(raw("red_team", undefined, { summary: "Every specialist decision rests on untested demand.", fields: {
+        challengeStatus: Array(4).fill("substantive"),
+        challengeTarget: [...SPECIALIST_ROLES],
+        challengeSource: ids,
+        challengeDecision: Array(4).fill("The score reflects untested demand."),
+        challengeCounterCase: [
+          "Clinic managers keep phone tag because the front desk is already paid for, so the subscription never displaces a budget line.",
+          "Managers who lose visits reschedule them the same week, so the lost revenue the buyer feels is smaller than the brief implies.",
+          "A startup that books every inbound call owns the intake record, which the scheduling incumbent never sees and cannot bundle.",
+          "Each clinic runs a different phone system, so the booking integration has to be rebuilt per clinic before any call is booked.",
+        ],
+        challengeEvidence: Array(4).fill("assumption"),
+        challengeEvidenceNote: Array(4).fill("none"),
+        challengeQuestion: [
+          "Which clinic has a budget line this subscription replaces?",
+          "How many lost visits are never rescheduled?",
+          "What stops the startup from owning the intake record?",
+          "How many phone systems does the first integration support?",
+        ],
+        challengeUnavailable: Array(4).fill("unavailable"),
+        competitorAngle: "upside",
+        biggestRiskTarget: "customer",
+        biggestRiskDecision: "The score reflects untested demand.",
+        biggestRiskWhy: "Every other decision assumes a clinic that pays, and none has.",
+        missingAssessments: [], reviewComplete: true,
       } }));
     }));
     const result = await call("advance", { runId: run.id });

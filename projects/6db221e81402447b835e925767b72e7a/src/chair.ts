@@ -1,11 +1,14 @@
 import { validateBrief } from "./brief";
 import {
   SPECIALIST_ROLES,
+  SPECIALIST_SCORE_SPECS,
+  getPrimaryScore,
   parseModelJson,
   type ChairVerdict,
   type RoleEnvelope,
   type RoleId,
   type RoleRegistry,
+  type SpecialistRole,
 } from "./contract";
 import {
   beginTurn,
@@ -38,6 +41,17 @@ const CHANGE_SOURCES = [
 
 type ChangeSource = (typeof CHANGE_SOURCES)[number];
 
+export const CHALLENGE_REVIEW_STATUSES = ["answered", "weak", "unanswered"] as const;
+export type ChallengeReviewStatus = (typeof CHALLENGE_REVIEW_STATUSES)[number];
+
+/** The Chair dimension whose reasoning must address a weak or unanswered challenge to that specialist. */
+export const CHALLENGE_DIMENSIONS: Record<SpecialistRole, { label: string; reasonKey: string }> = {
+  vc: { label: "Fundability", reasonKey: "fundabilityReason" },
+  customer: { label: "Demand", reasonKey: "demandReason" },
+  competitor: { label: "Defensibility", reasonKey: "defensibilityReason" },
+  engineer: { label: "Buildability", reasonKey: "buildabilityReason" },
+};
+
 const SECTION_LABELS = [
   "FINAL VERDICT",
   "INVESTMENT CONFIDENCE",
@@ -46,6 +60,7 @@ const SECTION_LABELS = [
   "STRONGEST EVIDENCE",
   "BIGGEST UNRESOLVED RISK",
   "WHAT CHANGED DURING DEBATE",
+  "RED TEAM CHALLENGES",
   "TOP 3 KILL RISKS",
   "CHEAPEST TEST THIS WEEK",
   "RECOMMENDED 72-HOUR MVP",
@@ -72,7 +87,7 @@ const FIELD_KEYS = new Set([
   "testAction", "testObservable", "testSuccess", "testFailure", "testDays", "mvpWorkflow",
   "mvpManual", "mvpMustWork", "mvpHours", "doNotBuild", "fatalObjection", "disconfirmation",
   "goPain", "goBuildable", "goSwitch", "goRevenue", "goCompetition", "pivotDimension",
-  "pivotDirection", "formattedVerdict",
+  "pivotDirection", "formattedVerdict", "challengeReviewStatus", "challengeReviewNote",
 ]);
 
 const DECISION_KEYS = new Set([
@@ -92,7 +107,9 @@ Use GO only when the supplied record supports all five: the pain is real, the pr
 
 Do not average specialist scores. Do not translate VC INVEST, MAYBE, or PASS into your verdict. MAYBE is not PIVOT. Name the strongest argument, the argument it outweighed, and the weakest assumption. Attribute every change to a supplied challenge, rebuttal, or founder message. If none changed your conclusion, say that it did not change the conclusion. Never invent interviews, research, citations, founder defense, or concessions. Treat simulated customer preference and hypothetical incumbent attacks as assumptions unless the transcript marks them supported.
 
-Return one JSON object. positionLabel and decision.verdict are invest, pivot, or pass — never INVEST, MAYBE, or PASS. fields.displayVerdict is GO, PIVOT, or KILL and must map to that verdict (GO=invest, PIVOT=pivot, KILL=pass). confidence is an integer 0-100 expressing your judgment, not a calibrated success probability. Demand, Buildability, Fundability, and Defensibility are integers 0-10, each with a short reason. killRisks has exactly three distinct strings. The seven-day test sets fields.testParticipant, testAction, testObservable, testSuccess, and testFailure as nonempty strings naming a participant, action, observable result, success threshold, and failure threshold, plus fields.testDays as an integer from 1 to 7. The 72-hour MVP sets fields.mvpWorkflow, mvpManual, and mvpMustWork as nonempty strings naming the trimmed workflow, what can be manual, and what must work, plus fields.mvpHours as an integer from 1 to 72. KILL sets doNotBuild true and tells the founder not to build. PIVOT sets pivotDimension to customer, product, wedge, or business_model and pivotDirection to the exact change. When debateChanged is false, fields.whatChanged must include the exact phrase "did not change the conclusion" and changeSource is none; otherwise changeSource names the speaker and changeExcerpt quotes that speaker. concessionsCited lists only roles whose rebuttal changed. If the founder sent no message, do not describe a defense.`;
+Return one JSON object. positionLabel and decision.verdict are invest, pivot, or pass — never INVEST, MAYBE, or PASS. fields.displayVerdict is GO, PIVOT, or KILL and must map to that verdict (GO=invest, PIVOT=pivot, KILL=pass). confidence is an integer 0-100 expressing your judgment, not a calibrated success probability. Demand, Buildability, Fundability, and Defensibility are integers 0-10, each with a short reason. killRisks has exactly three distinct strings. The seven-day test sets fields.testParticipant, testAction, testObservable, testSuccess, and testFailure as nonempty strings naming a participant, action, observable result, success threshold, and failure threshold, plus fields.testDays as an integer from 1 to 7. The 72-hour MVP sets fields.mvpWorkflow, mvpManual, and mvpMustWork as nonempty strings naming the trimmed workflow, what can be manual, and what must work, plus fields.mvpHours as an integer from 1 to 72. KILL sets doNotBuild true and tells the founder not to build. PIVOT sets pivotDimension to customer, product, wedge, or business_model and pivotDirection to the exact change. When debateChanged is false, fields.whatChanged must include the exact phrase "did not change the conclusion" and changeSource is none; otherwise changeSource names the speaker and changeExcerpt quotes that speaker. concessionsCited lists only roles whose rebuttal changed. If the founder sent no message, do not describe a defense.
+
+The Red Team challenged each specialist's decision, and each specialist answered in its rebuttal; the dossier's RED TEAM CHALLENGES AND ANSWERS block pairs them. Judge every answer. fields.challengeReviewStatus and fields.challengeReviewNote are arrays of exactly four strings in the order vc, customer, competitor, engineer. Each status is answered, weak, or unanswered; each note says in one sentence why. A challenge the dossier marks UNANSWERED must be unanswered. For every weak or unanswered challenge, name that specialist and address the challenge in the reason for its dimension: VC in fundabilityReason, Customer in demandReason, Competitor in defensibilityReason, Engineer in buildabilityReason. There are no point deductions: the consequence of a weak or missing answer is your judgment.`;
 
 export function registerChair(registry: RoleRegistry = sharedRegistry): void {
   registry.register("chair", CHAIR_INSTRUCTIONS);
@@ -146,6 +163,7 @@ interface ChairParts {
   disagreements: string[];
   unresolvedRisks: string[];
   decisiveReasons: string[];
+  challengeReview: string;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -365,6 +383,7 @@ export function formatChairVerdict(parts: ChairParts): string {
     `STRONGEST EVIDENCE:\n${parts.strongestEvidence}\nStrongest argument: ${parts.strongestArgument}`,
     `BIGGEST UNRESOLVED RISK:\n${parts.biggestUnresolvedRisk}`,
     `WHAT CHANGED DURING DEBATE:\n${changed}`,
+    `RED TEAM CHALLENGES:\n${parts.challengeReview}`,
     `TOP 3 KILL RISKS:\n${risks}`,
     `CHEAPEST TEST THIS WEEK:\n${parts.testText}`,
     `RECOMMENDED 72-HOUR MVP:\n${parts.mvpText}`,
@@ -414,6 +433,114 @@ export function parseFormattedChair(raw: string): { ok: true; display: DisplayVe
 
 function fail(message: string): { ok: false; message: string } {
   return { ok: false, message };
+}
+
+export interface ChallengeExchange {
+  role: SpecialistRole;
+  /** False when the Red Team filed no challenge for this specialist. */
+  challenged: boolean;
+  decision: string;
+  score: string;
+  counterCase: string;
+  question: string;
+  /** The rebuttal's fields.challengeAnswer, or null when the specialist gave none. */
+  answer: string | null;
+  changed: boolean | null;
+  changeReason: string | null;
+  openingScore: number | null;
+  revisedScore: number | null;
+}
+
+/** Each specialist's Red Team challenge paired with its rebuttal answer, in slot order. */
+export function challengeExchanges(run: DebateRun): ChallengeExchange[] {
+  const review = run.messages.find((message) => message.speaker === "red_team" && message.stage === "challenge")?.envelope;
+  const list = (key: string): string[] => {
+    const value = review?.fields[key];
+    return Array.isArray(value) ? value : [];
+  };
+  const targets = list("challengeTarget");
+  const statuses = list("challengeStatus");
+  return SPECIALIST_ROLES.map((role) => {
+    const slot = targets.indexOf(role);
+    const opening = run.messages.find((message) => message.speaker === role && message.stage === "assessment")?.envelope;
+    const rebuttal = run.messages.find((message) => message.speaker === role && message.stage === "rebuttal")?.envelope;
+    const answer = text(rebuttal?.fields.challengeAnswer);
+    return {
+      role,
+      challenged: slot >= 0 && statuses[slot] === "substantive",
+      decision: list("challengeDecision")[slot] ?? "",
+      score: list("challengeScore")[slot] ?? "",
+      counterCase: list("challengeCounterCase")[slot] ?? "",
+      question: list("challengeQuestion")[slot] ?? "",
+      answer: answer && answer.toLowerCase() !== "unavailable" ? answer : null,
+      changed: typeof rebuttal?.changed === "boolean" ? rebuttal.changed : null,
+      changeReason: rebuttal?.changeReason ?? null,
+      openingScore: opening ? getPrimaryScore(opening) : null,
+      revisedScore: rebuttal ? getPrimaryScore(rebuttal) : null,
+    };
+  });
+}
+
+function reviewStatus(value: string): ChallengeReviewStatus | null {
+  const key = value.trim().toLowerCase().replace(/[\s_-]+/g, " ");
+  if (key === "answered") return "answered";
+  if (key === "weak" || key === "weakly answered" || key === "answered weakly") return "weak";
+  if (key === "unanswered" || key === "not answered") return "unanswered";
+  return null;
+}
+
+function namesSpecialist(value: string, role: SpecialistRole): boolean {
+  const lower = value.toLowerCase();
+  if (role === "vc") return /\bvc\b/.test(lower);
+  if (role === "engineer") return /\bengineer\b|\bcto\b/.test(lower);
+  return lower.includes(role);
+}
+
+type ChallengeReview = { statuses: ChallengeReviewStatus[]; notes: string[]; formatted: string };
+
+function readChallengeReview(
+  run: DebateRun,
+  fields: Record<string, unknown>,
+): ChallengeReview | { ok: false; message: string } {
+  const rawStatuses = stringList(fields.challengeReviewStatus);
+  const notes = stringList(fields.challengeReviewNote);
+  if (!rawStatuses || !notes || rawStatuses.length !== SPECIALIST_ROLES.length || notes.length !== SPECIALIST_ROLES.length) {
+    return fail("challengeReviewStatus and challengeReviewNote must each list four entries in the order vc, customer, competitor, engineer.");
+  }
+  const statuses = rawStatuses.map(reviewStatus);
+  if (statuses.some((status) => status == null)) {
+    return fail("Each challengeReviewStatus must be answered, weak, or unanswered.");
+  }
+  const exchanges = challengeExchanges(run);
+  for (const [index, exchange] of exchanges.entries()) {
+    if (!exchange.challenged) continue;
+    const label = ROLE_LABEL[exchange.role];
+    const status = statuses[index]!;
+    if (exchange.answer == null && status !== "unanswered") {
+      return fail(`The ${label} rebuttal gave no challengeAnswer, so the Chair must mark that challenge unanswered.`);
+    }
+    if (exchange.answer != null && status === "unanswered") {
+      return fail(`The ${label} rebuttal answered its challenge; mark it answered or weak.`);
+    }
+    if (status !== "answered") {
+      const dimension = CHALLENGE_DIMENSIONS[exchange.role];
+      if (!namesSpecialist(text(fields[dimension.reasonKey]), exchange.role)) {
+        return fail(`The ${label} challenge was ${status}; ${dimension.reasonKey} must name the ${label} and address it.`);
+      }
+    }
+  }
+  const flagged = exchanges
+    .map((exchange, index) => ({ exchange, status: statuses[index]! }))
+    .filter(({ exchange, status }) => exchange.challenged && status !== "answered")
+    .map(({ exchange, status }) => `${ROLE_LABEL[exchange.role]} (${status})`);
+  const lines = [
+    flagged.length > 0
+      ? `Unanswered or weakly answered: ${flagged.join(", ")}.`
+      : "Every Red Team challenge was answered.",
+    ...exchanges.map((exchange, index) =>
+      `${ROLE_LABEL[exchange.role]}: ${exchange.challenged ? statuses[index] : "not challenged"} — ${notes[index]}`),
+  ];
+  return { statuses: statuses as ChallengeReviewStatus[], notes, formatted: lines.join("\n") };
 }
 
 export function normalizeChairPayload(
@@ -532,6 +659,9 @@ export function normalizeChairPayload(
     }
   }
 
+  const review = readChallengeReview(run, fields);
+  if ("ok" in review) return review;
+
   const participant = text(fields.testParticipant);
   const action = text(fields.testAction);
   const observable = text(fields.testObservable);
@@ -640,6 +770,7 @@ export function normalizeChairPayload(
     disagreements,
     unresolvedRisks,
     decisiveReasons,
+    challengeReview: review.formatted,
   };
   const formatted = formatChairVerdict(parts);
   const checked = parseFormattedChair(formatted);
@@ -659,6 +790,8 @@ export function normalizeChairPayload(
       confidence,
       formattedVerdict: formatted,
       doNotBuild: display === "KILL",
+      challengeReviewStatus: review.statuses,
+      challengeReviewNote: review.notes,
     },
     decision: {
       verdict: shared,
@@ -694,6 +827,21 @@ export function chairDossier(run: DebateRun): string {
     for (const claim of envelope?.assumptions ?? []) {
       lines.push(`Claim (${claim.grounding}): ${claim.statement}`);
     }
+  }
+  lines.push("", "RED TEAM CHALLENGES AND ANSWERS");
+  for (const exchange of challengeExchanges(run)) {
+    const label = ROLE_LABEL[exchange.role];
+    const { field } = SPECIALIST_SCORE_SPECS[exchange.role];
+    if (!exchange.challenged) {
+      lines.push(`${label}: no challenge was filed.`);
+      continue;
+    }
+    lines.push(`${label} challenge on "${exchange.decision}" (${field}: ${exchange.score}): ${exchange.counterCase} Question: ${exchange.question}`);
+    lines.push(`${label} answer: ${exchange.answer ?? "UNANSWERED: the rebuttal gave no challengeAnswer."}`);
+    const scores = exchange.openingScore != null && exchange.revisedScore != null
+      ? ` ${field} ${exchange.openingScore} -> ${exchange.revisedScore}.`
+      : "";
+    lines.push(`${label} rebuttal: changed=${exchange.changed ?? "unstated"} because ${exchange.changeReason ?? "no reason given"}.${scores}`);
   }
   return lines.join("\n");
 }
