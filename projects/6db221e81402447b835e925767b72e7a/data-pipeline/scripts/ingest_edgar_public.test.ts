@@ -1,14 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { normalizeName } from './lib/normalize.ts';
-import { classify, detectChapter, extractItems, ingestCompanies, ingestGrouped, newCounts, parseFormIndex, SecClient, searchBankruptcies, loadCompany, main } from './ingest_edgar_public.ts';
+import { classify, detectChapter, extractItems, ingestCompanies, ingestGrouped, newCounts, parseFormIndex, SecClient, SecThrottleError, searchBankruptcies, secBackoffMs, loadCompany, main } from './ingest_edgar_public.ts';
 import type { CompanyEvidence, Filing } from './ingest_edgar_public.ts';
 const f = (form: string, date: string, extra: Partial<Filing> = {}): Filing => ({ cik: '1', form, date, accession: form+date, url: 'https://example.test/'+form+date, ...extra });
 const bankruptcy = (chapter: 7 | 11, date = '2023-01-01') => f('8-K', date, { chapter, items:['1.03'] });
@@ -149,6 +149,42 @@ test('SEC retries only after failure with bounded backoff', async () => {
   globalThis.fetch=async()=> { calls++; return new Response('body',{status:calls===1 ? 503 : 200}); };
   try { await new SecClient('Test test@example.com',cache).get('https://www.sec.gov/retry'); assert.equal(calls,2); }
   finally { globalThis.fetch=original; await rm(cache,{recursive:true,force:true}); }
+});
+test('5xx backoff is exponential and capped, and a 5xx is never cached', async () => {
+  assert.equal(secBackoffMs(0), 1000); assert.equal(secBackoffMs(4), 16000); assert.equal(secBackoffMs(10), 60000);
+  const cache=await mkdtemp(tmpdir()+'/edgar-'), original=globalThis.fetch; let calls=0;
+  globalThis.fetch=async()=> { calls++; return new Response(calls===1 ? 'down' : 'ok',{status:calls===1 ? 500 : 200}); };
+  try {
+    const client=new SecClient('Test test@example.com',cache);
+    assert.equal((await client.get('https://www.sec.gov/flaky')).text,'ok');
+    assert.equal(calls,2);
+    assert.equal((await client.get('https://www.sec.gov/flaky')).text,'ok');
+    assert.equal(calls,2);
+    const saved=readdirSync(cache).filter(name=>name.endsWith('.json')).map(name=>readFileSync(join(cache,name),'utf8')).join('\n');
+    assert.equal(saved.includes('down'), false); assert.equal(saved.includes('"text":"ok"'), true);
+  } finally { globalThis.fetch=original; await rm(cache,{recursive:true,force:true}); }
+});
+test('429 and 403 stop immediately without a retry or a cache file', async () => {
+  const cache=await mkdtemp(tmpdir()+'/edgar-'), original=globalThis.fetch; let calls=0;
+  globalThis.fetch=async()=> { calls++; return new Response('no',{status:calls===1 ? 429 : 403}); };
+  try {
+    const client=new SecClient('Test test@example.com',cache);
+    await assert.rejects(client.get('https://www.sec.gov/limited'), SecThrottleError);
+    await assert.rejects(client.get('https://www.sec.gov/forbidden'), SecThrottleError);
+    assert.equal(calls,2); assert.equal(readdirSync(cache).length,0);
+  } finally { globalThis.fetch=original; await rm(cache,{recursive:true,force:true}); }
+});
+test('a 5xx that survives client retries splits the search date window', async () => {
+  const seen:string[]=[];
+  const client={ async get(url:string) {
+    const params=new URL(url).searchParams; const range=`${params.get('startdt')}:${params.get('enddt')}`;
+    seen.push(range);
+    if (range==='2023-01-01:2023-01-03') throw new Error(`SEC HTTP 500: ${url}`);
+    return {text:JSON.stringify({hits:{total:{value:1,relation:'eq'},hits:[{_id:'acc:primary.htm',_source:{ciks:['0000000001'],adsh:'acc-'+range,file_date:'2023-01-01',file_type:'8-K',items:['1.03']}}]}}),fetchedAt:''};
+  }} as SecClient;
+  const result=await searchBankruptcies(client,'2023-01-01','2023-01-03');
+  assert.equal(result.length,2);
+  assert.deepEqual(seen.slice(1), ['2023-01-01:2023-01-02','2023-01-03:2023-01-03']);
 });
 test('main fails before network or database access without SEC_USER_AGENT', async()=> {
   const saved=process.env.SEC_USER_AGENT; delete process.env.SEC_USER_AGENT;
