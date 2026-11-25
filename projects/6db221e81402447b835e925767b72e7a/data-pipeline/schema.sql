@@ -11,11 +11,13 @@ CREATE TABLE companies (
     business_model TEXT,
     country TEXT,
     founded_year INTEGER,
+    -- YC batch year only. Never a substitute for founded_year.
+    yc_batch_year INTEGER,
     dissolved_year INTEGER,
     last_funding_year INTEGER,
     total_funding_usd REAL CHECK (total_funding_usd >= 0),
     status TEXT NOT NULL DEFAULT 'unknown'
-        CHECK (status IN ('operating', 'closed', 'acquired', 'unknown')),
+        CHECK (status IN ('operating', 'closed', 'acquired', 'ipo', 'unknown')),
     status_source TEXT,
     status_checked_at TEXT,
     company_scale TEXT NOT NULL DEFAULT 'unknown'
@@ -26,6 +28,8 @@ CREATE TABLE companies (
     incorporation_jurisdiction TEXT,
     -- SEC STATEORCOUNTRY. Stored and attributed separately; not an identity key.
     business_address_state TEXT,
+    customer_type TEXT
+        CHECK (customer_type IS NULL OR customer_type IN ('B2B', 'B2C', 'B2B2C', 'B2G')),
     CHECK (dissolved_year >= founded_year),
     UNIQUE (name_normalized, founded_year)
 );
@@ -113,6 +117,30 @@ CREATE TABLE legal_entity_events (
 );
 
 CREATE INDEX legal_entity_events_company_id ON legal_entity_events(company_id);
+
+-- Provenance for a later field edit. Not written by the population importers.
+CREATE TABLE field_changes (
+    company_id TEXT NOT NULL REFERENCES companies(id),
+    field TEXT NOT NULL,
+    old_value TEXT,
+    new_value TEXT,
+    source_dataset TEXT NOT NULL,
+    source_url TEXT,
+    evidence_url TEXT,
+    recorded_at TEXT NOT NULL
+);
+
+CREATE INDEX field_changes_company_id ON field_changes(company_id);
+
+-- Old taxonomy labels kept when two labels were merged. Not a company merge.
+CREATE TABLE taxonomy_label_audit (
+    old_tag TEXT NOT NULL,
+    old_tag_type TEXT NOT NULL,
+    new_tag TEXT NOT NULL,
+    new_tag_type TEXT NOT NULL,
+    note TEXT NOT NULL,
+    PRIMARY KEY (old_tag, old_tag_type)
+);
 
 CREATE TABLE macro_rates (
     industry TEXT NOT NULL,

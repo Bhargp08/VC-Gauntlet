@@ -63,7 +63,8 @@ test('exact match, native ID rename, collisions, NULLs and value-identical re-ru
     assert.equal(noYear.industry, null);
     const publicCo = db.prepare("SELECT * FROM companies WHERE name='Public Co'").get()!;
     assert.equal(publicCo.company_scale, 'public');
-    assert.equal(publicCo.founded_year, 2027);
+    assert.equal(publicCo.founded_year, null);
+    assert.equal(publicCo.yc_batch_year, 2027);
     for (const company of db.prepare("SELECT id FROM companies WHERE source_dataset='yc_directory'").all()) assert.match(String(company.id), /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
     const before = snapshot(db);
     const second = ingestDirectory(db, records, '2026-02-01T00:00:00Z', silent);
@@ -89,7 +90,8 @@ test('fills NULL fields, preserves other fields, and logs invalid/duplicate reco
     assert.equal(counts.skipped, 3);
     const company = db.prepare('SELECT * FROM companies').get()!;
     assert.equal(company.industry, 'B2B');
-    assert.equal(company.founded_year, 2012);
+    assert.equal(company.founded_year, null);
+    assert.equal(company.yc_batch_year, 2012);
     assert.equal(company.source_dataset, 'wikidata');
     assert.equal(db.prepare('SELECT count(*) AS n FROM provenance').get()!.n, 6);
     assert.equal(logs.length, 4);
@@ -149,17 +151,19 @@ test('later Kaggle ingestion shares name matching and preserves unknown YC statu
     const original = db.prepare('SELECT * FROM companies').get()!;
     db.close();
     const summary = ingestKaggle(directory);
-    assert.equal(summary.linked, 1);
-    assert.equal(summary.inserted, 0);
+    // The YC batch year is not a founded year, so Kaggle does not link on it.
+    assert.equal(summary.linked, 0);
+    assert.equal(summary.inserted, 1);
     const check = new DatabaseSync(join(directory, 'outcomes.db'));
     try {
-      const company = check.prepare('SELECT * FROM companies').get()!;
-      assert.equal(company.id, original.id);
+      const company = check.prepare('SELECT * FROM companies WHERE id=?').get(original.id)!;
       assert.equal(company.status, 'unknown');
       assert.equal(company.status_source, 'yc_directory');
       assert.equal(company.status_checked_at, original.status_checked_at);
-      assert.equal(check.prepare('SELECT count(*) AS n FROM companies').get()!.n, 1);
-      assert.equal(check.prepare('SELECT count(*) AS n FROM external_ids').get()!.n, 2);
+      assert.equal(company.founded_year, null);
+      assert.equal(company.yc_batch_year, 2012);
+      assert.equal(check.prepare('SELECT count(*) AS n FROM companies').get()!.n, 2);
+      assert.equal(check.prepare("SELECT count(*) AS n FROM external_ids WHERE source_dataset='yc_directory'").get()!.n, 1);
     } finally { check.close(); }
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
