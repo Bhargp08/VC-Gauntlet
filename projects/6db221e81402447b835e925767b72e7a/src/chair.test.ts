@@ -85,9 +85,12 @@ function specialist(role: RoleId, position: string, stage: "assessment" | "rebut
     assumptions: [{ statement: `${role} demand beyond the brief is unproven.`, grounding: "assumption" }],
     risks: [`${role} channel may not repeat.`],
     positionLabel: role === "competitor" ? "COPYABLE_FEATURE" : position,
-    fields: role === "vc" ? vcFields : role === "competitor" ? competitorFields : role === "red_team"
-      ? { targetedRoles: [...SPECIALIST_ROLES], questions: ["Which switching claim is evidenced?"] }
-      : {},
+    fields: {
+      ...(role === "vc" ? vcFields : role === "competitor" ? competitorFields : role === "red_team"
+        ? { targetedRoles: [...SPECIALIST_ROLES], questions: ["Which switching claim is evidenced?"] }
+        : {}),
+      ...(stage === "rebuttal" ? { challengeAnswer: `${role} answers from the brief's switching evidence.` } : {}),
+    },
     changed: stage === "rebuttal" ? changed : undefined,
     changeReason: stage === "rebuttal" ? "The challenge did not add new evidence." : undefined,
   });
@@ -182,6 +185,13 @@ function payload(display: "GO" | "PIVOT" | "KILL", extra: Record<string, unknown
     goCompetition: "A workflow tied to their reminder list is survivable.",
     pivotDimension: "customer",
     pivotDirection: "Sell to clinic groups, not independent managers.",
+    challengeReviewStatus: ["answered", "answered", "answered", "answered"],
+    challengeReviewNote: [
+      "The VC answered with recorded renewal evidence.",
+      "The Customer answered with the brief's switching friction.",
+      "The Competitor answered with the incumbent's bundling path.",
+      "The Engineer answered with the human fallback.",
+    ],
     formattedVerdict: extra.formattedVerdict,
     ...((extra.fields as object) ?? {}),
   };
@@ -654,5 +664,143 @@ describe("Chair concession attribution", () => {
     const result = normalizeChairPayload(run, JSON.stringify(conceded));
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.message).toMatch(/invented a concession/i);
+  });
+});
+
+/** A legacy record whose rebuttal predates the required challengeAnswer field. */
+function withoutAnswer(run: DebateRun, role: (typeof SPECIALIST_ROLES)[number]): DebateRun {
+  return {
+    ...run,
+    messages: run.messages.map((message) => {
+      if (message.speaker !== role || message.stage !== "rebuttal" || !message.envelope) return message;
+      const fields = { ...message.envelope.fields };
+      delete fields.challengeAnswer;
+      return { ...message, envelope: { ...message.envelope, fields } };
+    }),
+  };
+}
+
+function challengedRun(answers: Partial<Record<(typeof SPECIALIST_ROLES)[number], string>>): DebateRun {
+  let run = createRun(brief());
+  for (const role of SPECIALIST_ROLES) {
+    run = fill(run, role, specialist(role, role === "vc" ? "MAYBE" : "skeptical", "assessment"));
+  }
+  run = fill(run, "red_team", JSON.stringify({
+    summary: "Every specialist decision rests on an untested buyer.",
+    rationale: "Each challenge names a recorded decision and a concrete counter-case.",
+    assumptions: [{ statement: "No clinic has paid.", grounding: "unknown" }],
+    risks: ["The wedge is a feature."],
+    positionLabel: "challenge",
+    fields: {
+      challengeStatus: ["substantive", "substantive", "substantive", "substantive"],
+      challengeTarget: [...SPECIALIST_ROLES],
+      challengeDecision: SPECIALIST_ROLES.map((role) => `${role} says skeptical about switching cost.`),
+      challengeScore: ["58/100", "unavailable", "2/100", "unavailable"],
+      challengeCounterCase: SPECIALIST_ROLES.map((role) => `A clinic that keeps its scheduler undercuts the ${role} decision.`),
+      challengeQuestion: SPECIALIST_ROLES.map((role) => `Which recorded fact supports the ${role} decision?`),
+      targetedRoles: [...SPECIALIST_ROLES],
+      questions: SPECIALIST_ROLES.map((role) => `Which recorded fact supports the ${role} decision?`),
+    },
+  }));
+  for (const role of SPECIALIST_ROLES) {
+    const rebuttal = JSON.parse(specialist(role, role === "vc" ? "MAYBE" : "skeptical", "rebuttal")) as { fields: Record<string, unknown> };
+    rebuttal.fields.challengeAnswer = answers[role] ?? "placeholder";
+    run = fill(run, role, JSON.stringify(rebuttal));
+    if (!answers[role]) run = withoutAnswer(run, role);
+  }
+  const requested = requestVerdict(run);
+  if (!requested.ok) throw new Error(requested.error.message);
+  return requested.value;
+}
+
+const ALL_ANSWERED = {
+  vc: "Renewal is unproven, so the score holds.",
+  customer: "The brief records lost visits, not payment.",
+  competitor: "Incumbents can bundle booking within a quarter.",
+  engineer: "A human fallback covers failed calls.",
+};
+
+function review(statuses: string[], fields: Record<string, unknown> = {}) {
+  return payload("KILL", {
+    fields: {
+      finalNote: "Stop. Do not build this wedge.",
+      challengeReviewStatus: statuses,
+      challengeReviewNote: SPECIALIST_ROLES.map((role) => `The ${role} reply was judged on recorded evidence.`),
+      ...fields,
+    },
+  });
+}
+
+describe("Chair review of Red Team challenges", () => {
+  it("records every answered challenge in the RED TEAM CHALLENGES section", () => {
+    const result = normalizeChairPayload(challengedRun(ALL_ANSWERED), review(["answered", "answered", "answered", "answered"]));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.formatted).toContain("RED TEAM CHALLENGES");
+    expect(result.formatted).toContain("Every Red Team challenge was answered.");
+    expect(result.formatted.indexOf("RED TEAM CHALLENGES")).toBeGreaterThan(result.formatted.indexOf("WHAT CHANGED DURING DEBATE"));
+  });
+
+  it("names an unanswered challenge and requires its dimension reason to address that specialist", () => {
+    const run = challengedRun({ ...ALL_ANSWERED, customer: undefined });
+    const claimed = normalizeChairPayload(run, review(["answered", "answered", "answered", "answered"]));
+    expect(claimed.ok).toBe(false);
+    if (!claimed.ok) expect(claimed.message).toMatch(/Customer rebuttal gave no challengeAnswer/);
+
+    const unnamed = normalizeChairPayload(run, review(["answered", "unanswered", "answered", "answered"]));
+    expect(unnamed.ok).toBe(false);
+    if (!unnamed.ok) expect(unnamed.message).toMatch(/demandReason must name the Customer/);
+
+    const named = normalizeChairPayload(run, review(["answered", "unanswered", "answered", "answered"], {
+      demandReason: "The Customer never said who pays, so demand stays unproven.",
+    }));
+    expect(named.ok).toBe(true);
+    if (named.ok) expect(named.formatted).toContain("Unanswered or weakly answered: Customer (unanswered).");
+  });
+
+  it("names a weak answer and rejects an answered challenge marked unanswered", () => {
+    const run = challengedRun(ALL_ANSWERED);
+    const unnamed = normalizeChairPayload(run, review(["answered", "answered", "weak", "answered"]));
+    expect(unnamed.ok).toBe(false);
+    const weak = normalizeChairPayload(run, review(["answered", "answered", "weak", "answered"], {
+      defensibilityReason: "The Competitor's bundling answer gave no timeline evidence.",
+    }));
+    expect(weak.ok).toBe(true);
+    if (weak.ok) expect(weak.formatted).toContain("Unanswered or weakly answered: Competitor (weak).");
+
+    const wrong = normalizeChairPayload(run, review(["unanswered", "answered", "answered", "answered"], {
+      fundabilityReason: "The VC did not answer.",
+    }));
+    expect(wrong.ok).toBe(false);
+    if (!wrong.ok) expect(wrong.message).toMatch(/VC rebuttal answered its challenge/);
+  });
+
+  it("accepts plural and role-word names such as VCs, investor, and engineering", () => {
+    const run = challengedRun(ALL_ANSWERED);
+    for (const [fundabilityReason, buildabilityReason] of [
+      ["VCs got no answer on renewal after the audit.", "Engineering never showed calls fail safely."],
+      ["The investor answer on renewal was thin.", "The engineers gave no fallback evidence."],
+    ]) {
+      const result = normalizeChairPayload(run, review(["weak", "answered", "answered", "weak"], { fundabilityReason, buildabilityReason }));
+      expect(result.ok, result.ok ? "" : result.message).toBe(true);
+    }
+    const unnamed = normalizeChairPayload(run, review(["weak", "answered", "answered", "answered"], {
+      fundabilityReason: "Renewal after the audit is unproven.",
+    }));
+    expect(unnamed.ok).toBe(false);
+  });
+
+  it("requires four review entries and shows every challenge and answer in the Chair dossier", async () => {
+    const run = challengedRun({ ...ALL_ANSWERED, engineer: undefined });
+    expect(normalizeChairPayload(run, review(["answered", "answered", "answered"])).ok).toBe(false);
+    const c = client(review(["answered", "answered", "answered", "unanswered"], {
+      buildabilityReason: "The Engineer never answered whether calls fail safely.",
+    }));
+    const result = await runChairTurn(run, c, createRoleRegistry({ chair: CHAIR_INSTRUCTIONS }));
+    expect(result.ok).toBe(true);
+    expect(c.last).toContain("RED TEAM CHALLENGES AND ANSWERS");
+    expect(c.last).toContain("Which recorded fact supports the customer decision?");
+    expect(c.last).toContain("The brief records lost visits, not payment.");
+    expect(c.last).toContain("UNANSWERED");
   });
 });

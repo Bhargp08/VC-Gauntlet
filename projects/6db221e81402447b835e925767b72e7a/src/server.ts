@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { validateBrief } from "./brief";
-import { SPECIALIST_ROLES, createRoleRegistry, isSpecialist, ledgerAppendixFor, type RoleId } from "./contract";
-import { addFounderInput, attachRejectionDebug, beginTurn, completeTurn, createRun, failTurn, ledgerFor, publicDebateRun, requestVerdict, retryTurn, type DebateResult, type DebateRun, type DebateFailure, type RejectionDiagnostic } from "./debate";
+import { SPECIALIST_ROLES, createRoleRegistry, type RoleId } from "./contract";
+import { addFounderInput, attachRejectionDebug, beginTurn, completeTurn, createRun, failTurn, publicDebateRun, requestVerdict, retryTurn, type DebateResult, type DebateRun, type DebateFailure, type RejectionDiagnostic } from "./debate";
 import { generateContribution, providerStatus, readProviderConfig, createOpenAiClient, withRepairPrompt, type ModelClient } from "./provider";
 import { generateRedTeamReview, redTeamRequestFromRun } from "./redTeam";
 import { ROLE_INSTRUCTIONS } from "./roles";
@@ -67,10 +67,7 @@ async function generateTurn(current: DebateRun, locked: DebateRun, role: RoleId,
   const stage = locked.lock!.stage;
   const generated = role === "red_team"
     ? await generateRedTeamReview(redTeamRequestFromRun(locked), client, registry)
-    : await generateContribution(
-        locked, role, stage, registry, client,
-        stage === "rebuttal" && isSpecialist(role) ? ledgerAppendixFor(ledgerFor(locked, role)) : "",
-      );
+    : await generateContribution(locked, role, stage, registry, client);
   if (!generated.ok) {
     return { ok: false, error: generated.error, value: failTurn(locked, generated.error) };
   }
@@ -115,6 +112,7 @@ function withValidationFeedback(provider: ModelClient, role: RoleId, failure?: D
   ];
   if (role === "vc" || role === "competitor" || role === "customer" || role === "engineer") {
     reminders.push("At stage rebuttal include top-level changed (a JSON boolean true or false, never the strings \"true\"/\"false\" and never only inside fields), top-level changeReason (a nonempty string), and the full scorecard in fields; neither summary nor a prose claim substitutes for these keys.");
+    reminders.push("At stage rebuttal answer the Red Team question addressed to your role in fields.challengeAnswer, a nonempty string.");
   }
   if (role === "vc" || role === "competitor") {
     reminders.push("Rebuttal quotes belong in fields.challengeReference, never a top-level challengeReference.");
@@ -127,6 +125,7 @@ function withValidationFeedback(provider: ModelClient, role: RoleId, failure?: D
   }
   if (role === "chair") {
     reminders.push('For an unchanged conclusion, set fields.whatChanged to "The debate did not change the conclusion." and fields.changeSource to "none". KILL requires fields.fatalObjection (a nonempty string naming the objection) and fields.doNotBuild true. Include fields.testParticipant, testAction, testObservable, testSuccess, testFailure and integer testDays from 1 to 7. For KILL fields.finalNote must explicitly say Do not build. decision.decisiveReasons, decision.disagreements, decision.unresolvedRisks and decision.nextSteps are nonempty string arrays. Include the exact fields.biggestUnresolvedRisk text (or a clear super/substring of it) inside decision.unresolvedRisks. decision.disagreements must name at least two of VC, Customer, Competitor and Engineer from the supplied record (role labels or ids are fine), explaining their disagreement or convergence without inventing one. Nest the whole response as top-level summary, rationale, positionLabel, assumptions, risks, fields, and decision keys, never inside an extra wrapper key. Only set fields.concessionsCited, naming a role whose own rebuttal recorded changed:true, if fields.whatChanged attributes a concession to that specialist by name; do not add it for ordinary use of the word "conceded".');
+    reminders.push("fields.challengeReviewStatus and fields.challengeReviewNote are arrays of four strings in order vc, customer, competitor, engineer; each status is answered, weak, or unanswered. A challenge whose rebuttal gave no challengeAnswer is unanswered. Each weak or unanswered challenge must name that specialist in its dimension reason: VC in fundabilityReason, Customer in demandReason, Competitor in defensibilityReason, Engineer in buildabilityReason.");
   }
   return {
     complete: (input) => provider.complete({ ...input,

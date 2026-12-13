@@ -59,7 +59,6 @@
 .console-pages .score-bars i { position: relative; height: 12px; border-radius: 3px; }
 .console-pages .score-bars > div:first-child i b { opacity: .4; }
 .console-pages .score-bars .score-move { font-size: 18px; margin: 0; }
-.console-pages .bar-tick { position: absolute; top: -4px; bottom: -4px; width: 2px; margin-left: -1px; background: #f1c46c; box-shadow: 0 0 0 1px #0d1320; }
 .console-pages .cause { margin: 0; display: grid; gap: 3px; font: 700 11px/1.5 monospace; letter-spacing: .1em; text-transform: uppercase; }
 .console-pages .cause small { font: 400 12px/1.5 system-ui, sans-serif; letter-spacing: 0; text-transform: none; color: var(--muted); }
 .console-pages .cause-revised { color: #7fb2ff; }
@@ -68,8 +67,8 @@
 .console-pages .cause-declined { color: #9aa6bb; }
 .console-pages .cause-awaiting, .console-pages .cause-unstated { color: #8c97ab; }
 .console-pages .cause-unreviewed { color: #6b768a; }
-.console-pages .revision-note { margin: 0; padding: 8px 10px; border: 1px dashed #4a4432; border-radius: 5px; font-size: 12px; line-height: 1.5; color: #d6c79f; }
-.console-pages .revision-note b { color: #f1c46c; }
+.console-pages .biggest-risk-note { margin: 0; padding: 8px 10px; border: 1px dashed #4a4432; border-radius: 5px; font-size: 12px; line-height: 1.5; color: #d6c79f; }
+.console-pages .biggest-risk-note b { display: block; font: 700 10px/1.6 monospace; letter-spacing: .14em; text-transform: uppercase; color: #f1c46c; }
 .console-pages .graph-note { margin: 18px 0 0; font-size: 12px; color: var(--muted); }
 
 .console-pages .specialist-sections { display: grid; gap: 10px; margin: 22px 0 0; }
@@ -86,9 +85,11 @@
 .console-pages .specialist-change h4 { margin: 12px 0 0; font: 700 10px/1.6 monospace; letter-spacing: .16em; text-transform: uppercase; color: #8b98ad; }
 .console-pages .specialist-change p, .console-pages .specialist-change blockquote { margin: 0; white-space: pre-wrap; color: #d3dbea; line-height: 1.6; }
 .console-pages .specialist-change blockquote { padding-left: 14px; border-left: 2px solid var(--agent); font: 400 17px/1.45 Georgia, serif; color: #eef2f9; }
-.console-pages .specialist-reason b, .console-pages .must b { display: block; font: 700 10px/1.6 monospace; letter-spacing: .14em; text-transform: uppercase; color: #8b98ad; }
+.console-pages .specialist-reason b, .console-pages .must b, .console-pages .evidence-label b { display: block; font: 700 10px/1.6 monospace; letter-spacing: .14em; text-transform: uppercase; color: #8b98ad; }
 .console-pages .specialist-reason { padding: 10px 12px; background: #16202f; border-radius: 5px; }
 .console-pages .must { padding: 10px 12px; border: 1px dashed #3d4a61; border-radius: 5px; }
+.console-pages .specialist-change blockquote cite { display: block; margin-top: 6px; font: 400 11px/1.6 monospace; font-style: normal; letter-spacing: .08em; color: #8b98ad; }
+.console-pages .challenge-answer { padding-left: 14px; border-left: 2px solid #55d39a; }
 .console-pages .declined-note { padding: 12px; border-left: 2px solid #65718a; background: #151d2a; font-size: 14px; color: #c4cde0; }
 
 .console-pages .console-step-footer { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 26px 0 8px; padding-top: 18px; border-top: 1px solid var(--line); }

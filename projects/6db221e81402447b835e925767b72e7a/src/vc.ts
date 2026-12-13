@@ -1,5 +1,4 @@
 import {
-  ledgerAppendixFor,
   parseContribution,
   type ContributionStage,
   type RoleEnvelope,
@@ -10,7 +9,6 @@ import {
   beginTurn,
   completeTurn,
   failTurn,
-  ledgerFor,
   openingComparisonFor,
   type DebateFailure,
   type DebateResult,
@@ -31,7 +29,7 @@ Opening assessment (stage assessment):
 - strongestInvestmentCase is one sharp reason this could become big. biggestFundabilityRisk is the main reason it may not be venture-backable. marketSizeConcern says whether the target market is large enough or too narrow. first100Users is how it gets the first 100 users. defensibilityConcern says what stops a bigger company from copying it. killShotQuestion states the single thing the founder must prove before you invest, written as a declarative sentence rather than a question. oneLineVerdict is one plain sentence in normal case that states your take, for example 'Real pain, but the buyer is too broad for a venture check.' It must read as a sentence: never the position label on its own, never a single word in capitals, and never an identifier.
 
 Rebuttal (stage rebuttal), after the Red Team challenge:
-- Copy one phrase verbatim from the Red Team challenge into fields.challengeReference, then answer it directly.
+- The Red Team challenged your score and investability call. Copy one phrase verbatim from the Red Team challenge addressed to you into fields.challengeReference, then answer that challenge's question directly in fields.challengeAnswer.
 - Return the full scorecard fields again. Set changed to true only if your score or position differs from your opening; set changed to false if both are identical. changeReason says why. If a challenge proved an assumption weak, admit it and revise the score.
 
 Founder response (stage founder_response):
@@ -120,8 +118,7 @@ export async function runVcTurn(
   const locked = started.value;
   const stage = locked.lock!.stage;
 
-  const appendix = stage === "rebuttal" ? ledgerAppendixFor(ledgerFor(locked, "vc")) : "";
-  const generated = await generateContribution(locked, "vc", stage, registry, client, appendix);
+  const generated = await generateContribution(locked, "vc", stage, registry, client);
   if (!generated.ok) {
     return reject(locked, {
       code: generated.error.code,

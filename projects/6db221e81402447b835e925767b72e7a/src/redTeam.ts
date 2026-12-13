@@ -1,12 +1,17 @@
 import type { IdeaBrief } from "./brief";
 import {
-  FLAW_TYPES,
+  COMPETITOR_CHALLENGE_ANGLES,
+  COMPETITOR_HIGH_THREAT_CUTOFF,
+  GROUNDINGS,
   SPECIALIST_ROLES,
   SPECIALIST_SCORE_SPECS,
+  competitorChallengeAngle,
   getPrimaryScore,
   isSpecialist,
   parseContribution,
+  type CompetitorChallengeAngle,
   type ContractError,
+  type Grounding,
   type RoleRegistry,
   type SpecialistRole,
 } from "./contract";
@@ -20,30 +25,32 @@ import {
   type DebateRun,
 } from "./debate";
 import { buildGenerationPrompt, sharedRegistry, type ModelClient } from "./provider";
-import { hasAnchor, isNearIdentical } from "./textMatch";
+import { hasAnchor, normalizeForMatch } from "./textMatch";
 
-export const RED_TEAM_INSTRUCTIONS = `You are the Red Team in VC Gauntlet. You do not pitch the startup and you do not issue a verdict. You review the other agents' reasoning: unsupported assumptions, contradictions, weak evidence, over-optimism, and unsupported pessimism.
+export const RED_TEAM_INSTRUCTIONS = `You are the Red Team in VC Gauntlet. You do not pitch the startup and you do not issue a verdict. Your only job is to challenge the decision each specialist actually made: its conclusion and its score. Argue the strongest concrete case that the decision is wrong. Do not audit how the agent reasoned, and do not grade its process.
 
-Use only the founder brief, the SOURCE CONTRIBUTIONS block, and any founder defense in this request. Do not fetch conversations. Do not carry claims from a previous idea. Do not invent missing agents, scores, quotes, contradictions, or evidence. Write every field as a statement or an action: never phrase your reasoning as a question and never end a field with a question mark.
+What each decision is and what you argue against it:
+- VC: its score and investability call (INVEST, MAYBE, or PASS). Argue why the market, demand, or fundability case is wrong.
+- Customer: its adoptionScore and willingness to pay. Argue why the buyer stays on the current workaround and will not pay. A buyer who said they would pay but has not paid is a stated intention, not payment; if the Customer decision rests on that, challenge exactly that.
+- Competitor: its threatScore, which measures how threatening the startup is to incumbents; a higher threatScore is better for the founder. If the threatScore is ${COMPETITOR_HIGH_THREAT_CUTOFF} or above, argue how a named incumbent copies, bundles, or absorbs the startup (competitorAngle "incumbent_response"). If it is below ${COMPETITOR_HIGH_THREAT_CUTOFF}, argue why the startup could actually hurt incumbents (competitorAngle "upside").
+- Engineer: its feasibilityScore. Argue the specific dependency, cost, or operational failure that sinks the MVP.
 
-A simulated or hypothetical customer is not observed willingness to pay. Ability to copy or ship a feature is not proof of displacement. Two agents repeating one sentence are not independent confirmation. An unsourced market size or payment claim is not supported evidence. If founder defense supplies a fact, do not say that fact is absent.
+Use only the founder brief, the SOURCE CONTRIBUTIONS block, and any founder defense in this request. Do not fetch conversations. Do not carry claims from a previous idea. Do not invent agents, scores, quotes, customers, companies, comparables, statistics, or evidence. If founder defense supplies a fact, do not say that fact is absent.
 
-Return JSON with summary, rationale, assumptions, risks, positionLabel, and fields. summary is one sentence. If any specialist assessment is missing, summary must name each missing role and include the phrase "not a complete committee review". If all four assessments are present, do not use that phrase. positionLabel is "challenge" when the review is complete and "partial" when it is not. Never use invest, pivot, or pass. Never return decision, verdict, citations, sources, replacementScore, revisedScore, or newScore.
+Never propose a score, a number, or a replacement position for any agent. Only the challenged agent can rescore itself, in its rebuttal. Never return decision, verdict, citations, sources, replacementScore, revisedScore, or newScore. Never use invest, pivot, or pass as your positionLabel.
 
-Review every specialist with equal scrutiny, regardless of catalog order. Question unsupported feasibility, dependencies, integration, operational risk and delivery estimates as carefully as market reach, payment and incumbent attacks. Do not prefer early sources or fill the review only with commercial claims.
+Return JSON with summary, rationale, assumptions, risks, positionLabel, and fields. summary is one sentence. If any specialist assessment is missing, summary must name each missing role and include the phrase "not a complete committee review"; otherwise do not use that phrase. positionLabel is "challenge" when the review is complete and "partial" when it is not.
 
-fields.challengeStatus, challengeTarget, challengeSource, challengeClaim, challengeAnchor, challengeWhy, challengeMust, challengeUnavailable, challengeFlawType, and challengeSupportsScore are arrays of exactly four strings. Slots are permanently assigned in this order: vc, customer, competitor, engineer. challengeTarget must be ["vc", "customer", "competitor", "engineer"] even for unavailable slots. Review each role once; never replace its slot with a second challenge to another role.
-- substantive: challengeStatus "substantive"; challengeTarget is vc, customer, competitor, or engineer; challengeSource is that assessment's id; challengeAnchor is a verbatim fragment of at least 8 characters from that assessment; challengeClaim contains that anchor; challengeWhy and challengeMust are specific; challengeUnavailable is "unavailable". challengeFlawType classifies why the claim is weak as exactly one of unsupported_load_bearing_claim, verified_contradiction, mislabeled_evidence, or tripwire. challengeSupportsScore is the string "true" when the challenged claim is load-bearing for that agent's own stated position and score, or "false" when the agent itself already treated the claim cautiously or held it against its own position. Code, never you, converts a verified flawType into points from a fixed table; do not state a point value or a replacement score.
-- unavailable: challengeStatus "unavailable"; keep challengeTarget as the assigned role; challengeSource, challengeClaim, challengeAnchor, challengeWhy, challengeMust, challengeFlawType and challengeSupportsScore are "unavailable"; challengeUnavailable explains specifically why that role has no supportable challenge or its assessment is missing. Do not invent a claim to fill the slot.
+fields.challengeStatus, challengeTarget, challengeSource, challengeDecision, challengeCounterCase, challengeEvidence, challengeEvidenceNote, challengeQuestion, and challengeUnavailable are arrays of exactly four strings. Slots are permanently assigned in this order: vc, customer, competitor, engineer. challengeTarget must be ["vc", "customer", "competitor", "engineer"]. Every supplied specialist gets exactly one challenge.
+- substantive (the assessment was supplied): challengeStatus "substantive"; challengeSource is that assessment's id; challengeDecision quotes that agent's decision: copy the slot's "conclusion to quote" verbatim, or another phrase of at least 8 characters copied from that assessment, or the slot's exact position label; challengeCounterCase gives a concrete mechanism for why that decision is wrong, naming who does what and why it breaks the decision, never a general "this could fail"; challengeEvidence labels the counter-case as founder_provided, supported_evidence, assumption, or unknown; challengeEvidenceNote is "none" unless challengeEvidence is supported_evidence, which needs a note naming what the founder or a supplied observation actually showed; challengeQuestion is the one question the agent must answer in its rebuttal, one line ending with a question mark; challengeUnavailable is "unavailable".
+- unavailable (only when that assessment is missing): challengeStatus "unavailable"; keep challengeTarget as the assigned role; challengeSource, challengeDecision, challengeCounterCase, challengeEvidence, challengeEvidenceNote, and challengeQuestion are "unavailable"; challengeUnavailable says the assessment is missing.
 
-fields.contradictionStatus is "present" or "none".
-- present: contradictionAgents, contradictionSources, and contradictionAnchors each have two entries. The anchors must actually oppose (for example huge market versus will not pay, or easy to build versus incumbents can copy). contradictionExplanation names the disagreement. If the two claims differ in emphasis, scope, or which part of the market they describe rather than directly conflicting about the same fact, use none: a difference of opinion is not a contradiction. Also set contradictionTarget to whichever of the two named agents' claim the contradiction falsifies, and contradictionSupportsScore to boolean true when that falsified claim was load-bearing for that agent's own position and score, boolean false otherwise. Code alone decides whether the contradiction is confirmed and priced; you only classify it, and never state a point value.
-- none: those arrays are empty and contradictionExplanation explicitly says there is no contradiction.
+fields.competitorAngle is "incumbent_response" or "upside" as described above, or "unavailable" when the Competitor assessment is missing.
 
-fields.unansweredQuestion states, in one declarative sentence, the most important unresolved issue. Never phrase it as a question.
-fields.revisionWarranted is boolean. If true, revisionTarget is a supplied role and revisionPosition is a score or position that appears in that assessment. revisionReason says why it should be provisional or revised. Do not propose a replacement number. If false, revisionTarget and revisionPosition are "unavailable" and revisionReason says why no revision is warranted.
-fields.missingAssessments lists absent role ids in order vc, customer, competitor, engineer. fields.reviewComplete is true only when none are missing. An unavailable challenge is not a missing assessment: a complete review can have unavailable slots.
-assumptions use founder_provided, supported_evidence, assumption, or unknown. supported_evidence needs evidenceNote and only for facts the founder or a cited observation actually supplied. Label simulated preferences, copyability, correlated wording, and unsourced market or payment claims as assumption or unknown. risks is a non-empty array.`;
+fields.biggestRiskTarget, biggestRiskDecision, and biggestRiskWhy name the one decision across all agents you think is most wrong: biggestRiskTarget is a supplied role, biggestRiskDecision quotes that agent's decision under the same rule as challengeDecision, and biggestRiskWhy says why it is the most wrong decision on the committee.
+
+fields.missingAssessments lists absent role ids in order vc, customer, competitor, engineer. fields.reviewComplete is true only when none are missing.
+assumptions use founder_provided, supported_evidence, assumption, or unknown. supported_evidence needs evidenceNote and only for facts the founder or a cited observation actually supplied. A simulated or hypothetical customer is not observed willingness to pay, a stated intention to pay is not payment, ability to copy a feature is not proof of displacement, and an unsourced market size or payment claim is not supported evidence. risks is a non-empty array.`;
 
 const ROLE_LABEL: Record<SpecialistRole, string> = {
   vc: "VC",
@@ -52,37 +59,35 @@ const ROLE_LABEL: Record<SpecialistRole, string> = {
   engineer: "Engineer",
 };
 
+const ANGLE_TEXT: Record<CompetitorChallengeAngle, string> = {
+  incumbent_response: `how an incumbent copies, bundles, or absorbs it (threatScore ${COMPETITOR_HIGH_THREAT_CUTOFF} or above)`,
+  upside: `why the startup could actually hurt incumbents (threatScore below ${COMPETITOR_HIGH_THREAT_CUTOFF})`,
+};
+
 const HEADERS = [
   "RED TEAM SUMMARY:",
   "CHALLENGE 1:",
   "CHALLENGE 2:",
   "CHALLENGE 3:",
   "CHALLENGE 4:",
-  "BIGGEST CONTRADICTION:",
-  "MOST IMPORTANT UNRESOLVED ISSUE:",
-  "WHO SHOULD REVISE:",
+  "BIGGEST RISK:",
 ] as const;
 
-const OPPOSITES: Array<[RegExp[], RegExp[]]> = [
-  [
-    [/will not pay/i, /won't pay/i, /willingness to pay: low/i, /nobody (?:i know )?would buy/i],
-    [/will pay/i, /willingness to pay: high/i, /huge market/i, /\$\d/i, /total market/i],
-  ],
-  [
-    [/easy to build/i, /weekend project/i, /trivial to build/i],
-    [/can copy/i, /ship in a sprint/i, /copy instantly/i],
-  ],
-  [
-    [/pain score: [7-9]/i, /severe pain/i, /high pain/i],
-    [/will not pay/i, /willingness to pay: low/i],
-  ],
-];
+const SLOT_LABELS = [
+  "Target Agent:",
+  "Challenged Decision:",
+  "Counter-Case:",
+  "Evidence:",
+  "Question To Answer:",
+] as const;
 
 export interface AssessmentSource {
   id: string;
   role: SpecialistRole;
   positionLabel: string;
   score?: number;
+  /** The specialist's own conclusion sentence (its summary); the default quote for its decision. */
+  conclusion?: string;
   text: string;
 }
 
@@ -100,38 +105,26 @@ interface ChallengeSlot {
   status: "substantive" | "unavailable";
   target: SpecialistRole;
   sourceId: string;
-  claim: string;
-  anchor: string;
-  why: string;
-  must: string;
+  decision: string;
+  scoreField: string;
+  /** The target's own recorded score with its scale, filled by code; "unavailable" when absent. */
+  score: string;
+  counterCase: string;
+  evidence: Grounding | "unavailable";
+  evidenceNote: string;
+  question: string;
   reason: string;
-  /** A FlawType value for a substantive slot, "unavailable" for an unavailable one. */
-  flawType: string;
-  /** "true" or "false" for a substantive slot, "unavailable" for an unavailable one. */
-  supportsScore: string;
 }
 
 interface Normalized {
   summary: string;
   challenges: ChallengeSlot[];
-  contradiction: string;
-  question: string;
-  revision: string;
+  competitorAngle: CompetitorChallengeAngle | "unavailable";
+  biggestRisk: { target: SpecialistRole; decision: string; why: string };
   missing: SpecialistRole[];
   reviewComplete: boolean;
-  targetedRoles: SpecialistRole[];
-  questions: string[];
-  sourceRefs: string[];
   assumptions: unknown;
   risks: string[];
-  revisionWarranted: boolean;
-  /** The pair agent whose claim the contradiction falsifies, or "unavailable" when none was priceable. */
-  contradictionTarget: string;
-  /** That target's own anchor, or "unavailable" when none was priceable. */
-  contradictionAnchor: string;
-  contradictionSupportsScore: boolean;
-  /** True only when the contradiction verified and passed opposes(): the only case the ledger prices. */
-  contradictionPriceable: boolean;
 }
 
 function invalid(message: string): RedTeamResult {
@@ -150,10 +143,18 @@ function stringList(value: unknown, length?: number): string[] | null {
   return items;
 }
 
-function oneSentence(text: string): boolean {
-  const trimmed = text.trim();
+function text(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function oneSentence(value: string): boolean {
+  const trimmed = value.trim();
   if (!trimmed || /[\r\n]/.test(trimmed)) return false;
-  const marks = trimmed.match(/[.!?]/g) ?? [];
+  const marks = trimmed
+    .replace(/(?<=\d)\.(?=\d)/g, "")
+    .replace(/\b(?:u\.s|e\.g|i\.e)\.$/i, ".")
+    .replace(/\b(?:u\.s|e\.g|i\.e)\.(?=[\s,;:)])/gi, "")
+    .match(/[.!?]/g) ?? [];
   return marks.length === 1 && /[.!?]$/.test(trimmed);
 }
 
@@ -167,14 +168,38 @@ function blob(source: AssessmentSource): string {
   return [source.positionLabel, source.score ?? "", source.text].join("\n");
 }
 
-function opposes(left: string, right: string): boolean {
-  return OPPOSITES.some(([a, b]) => {
-    const leftA = a.some((pattern) => pattern.test(left));
-    const rightB = b.some((pattern) => pattern.test(right));
-    const leftB = b.some((pattern) => pattern.test(left));
-    const rightA = a.some((pattern) => pattern.test(right));
-    return (leftA && rightB) || (leftB && rightA);
-  });
+const MIN_QUOTE_LENGTH = 8;
+
+function bare(value: string): string {
+  return normalizeForMatch(value).replace(/[^a-z0-9/ ]+/g, " ").replace(/\s+/g, " ").trim();
+}
+
+/** The quote the prompt offers for a slot: the conclusion sentence, or the label and score when that is too short. */
+function conclusionOf(source: AssessmentSource): string {
+  const sentence = (source.conclusion ?? source.text.split("\n")[0] ?? "").trim();
+  if (normalizeForMatch(sentence).length >= MIN_QUOTE_LENGTH) return sentence;
+  return source.score === undefined ? source.positionLabel : `${source.positionLabel}, ${scoreText(source)}`;
+}
+
+/**
+ * Whether a decision quote is drawn from this specialist: its exact position label (with or
+ * without its own score), its offered conclusion, or a phrase of 8+ characters from its
+ * assessment, matched exactly or as a close paraphrase.
+ */
+function quotesDecision(source: AssessmentSource, quote: string): boolean {
+  const said = bare(quote);
+  if (!said) return false;
+  const label = bare(source.positionLabel);
+  const withScore = source.score === undefined
+    ? []
+    : [`${label} ${source.score}`, `${label} ${source.score}/${SPECIALIST_SCORE_SPECS[source.role].max}`];
+  if (label && [label, ...withScore].includes(said)) return true;
+  if (bare(conclusionOf(source)) === said) return true;
+  return hasAnchor(`${blob(source)}\n${source.conclusion ?? ""}`, quote);
+}
+
+function quoteRule(source: AssessmentSource): string {
+  return `copy its conclusion "${conclusionOf(source)}", another phrase of at least ${MIN_QUOTE_LENGTH} characters from its assessment, or its exact position label "${source.positionLabel}"`;
 }
 
 function forbidden(value: unknown): boolean {
@@ -200,45 +225,48 @@ function forbidden(value: unknown): boolean {
   return false;
 }
 
-function evidenceConflict(request: RedTeamRequest, assumptions: unknown): string | null {
-  if (!Array.isArray(assumptions)) return "Assumptions must be an array.";
-  const shared = sharedSentences(request.assessments);
-  for (const item of assumptions) {
-    const record = asRecord(item);
-    if (!record || record.grounding !== "supported_evidence") continue;
-    const statement = typeof record.statement === "string" ? record.statement : "";
-    const note = typeof record.evidenceNote === "string" ? record.evidenceNote : "";
-    const combined = `${statement} ${note}`;
-    if (request.assessments.some((source) => /simulat|hypothetical/i.test(source.text))) {
-      if (/pay|pain|demand|adopt/i.test(combined)) {
-        return "A simulated customer opinion cannot be labeled supported evidence.";
-      }
-    }
-    if (
-      request.assessments.some((source) => /ship in a sprint|can copy|copy instantly/i.test(source.text)) &&
-      /no moat|displace|erase|customers will switch/i.test(statement)
-    ) {
-      return "Ability to copy is not supported evidence of displacement.";
-    }
-    if (
-      request.assessments.some((source) => /total market|\$\d|\bbillion\b|\bTAM\b/i.test(source.text)) &&
-      /\$\d|\bbillion\b|total market|\bTAM\b/i.test(statement)
-    ) {
-      return "An unsourced market-size claim cannot be labeled supported evidence.";
-    }
-    if (
-      request.assessments.some((source) =>
-        /will not pay|willingness to pay: low|nobody i know would buy/i.test(source.text),
-      ) &&
-      /will not pay|won't pay|nobody will buy/i.test(statement)
-    ) {
-      return "An unsupported refusal-to-pay claim cannot be labeled supported evidence.";
-    }
-    if (shared.length > 0 && /independently confirmed|both agents prove|confirmed by both/i.test(combined)) {
-      return "Repeated wording is not supported evidence of independent confirmation.";
+const SCORE_MENTIONS = [
+  /\b(?:score|threatscore|adoptionscore|feasibilityscore|rescore|rescored)\b(?:\s*(?:of|at|to|from|is|was|near|around|below|above|=|:)?\s*|\s+(?:[a-z]+\s+){0,3}(?:to|at|of|be|is|was|near|around)\s+)(?:about\s+|roughly\s+)?(\d{1,3})\b/gi,
+  /\b(\d{1,3})\s*\/\s*100\b/gi,
+];
+
+/**
+ * Whether prose puts a score-like number on an agent that no specialist recorded. The Red Team
+ * may quote any specialist's real recorded score; any other number is a proposed score, which
+ * only the challenged agent may set in its rebuttal.
+ */
+function proposedScore(prose: string, allowed: readonly number[]): { number: number; phrase: string } | null {
+  for (const pattern of SCORE_MENTIONS) {
+    for (const match of prose.matchAll(pattern)) {
+      const value = Number(match[1]);
+      if (value <= 100 && !allowed.includes(value)) return { number: value, phrase: match[0].trim() };
     }
   }
   return null;
+}
+
+/** The rejection naming the first field and number that propose a score, or null when none do. */
+function scoreProposal(parts: Array<[field: string, prose: string]>, allowed: readonly number[]): RedTeamResult | null {
+  for (const [field, prose] of parts) {
+    const found = proposedScore(prose, allowed);
+    if (found) {
+      const recorded = allowed.length > 0 ? allowed.join(", ") : "none";
+      return invalid(
+        `Red Team cannot propose a score: ${field} says "${found.phrase}", and ${found.number} is not a recorded specialist score (recorded: ${recorded}). Remove the number or quote a recorded score.`,
+      );
+    }
+  }
+  return null;
+}
+
+function claimText(assumptions: unknown): Array<[string, string]> {
+  if (!Array.isArray(assumptions)) return [];
+  return assumptions.flatMap((item, index): Array<[string, string]> => {
+    const record = asRecord(item);
+    return record
+      ? [[`assumptions[${index}].statement`, text(record.statement)], [`assumptions[${index}].evidenceNote`, text(record.evidenceNote)]]
+      : [];
+  });
 }
 
 function sharedSentences(assessments: AssessmentSource[]): string[] {
@@ -259,23 +287,97 @@ function sharedSentences(assessments: AssessmentSource[]): string[] {
   return found;
 }
 
-function citesPosition(source: AssessmentSource, position: string): boolean {
-  const needle = position.trim().toLowerCase();
-  if (needle.length < 2 || needle === "unavailable") return false;
-  return blob(source).toLowerCase().includes(needle);
+const PAYMENT_WORD = String.raw`(?:paid|prepaid|purchased|pays|bought)`;
+/** Whitespace-separated words only, so punctuation ("not hypothetical: they paid") ends the negation's reach. */
+const WORD_GAP = (max: number) => String.raw`(?:[\w$'-]+\s+){0,${max}}?`;
+const NEGATED_PAYMENT = new RegExp(
+  [
+    String.raw`\b(?:none\s+of|not\s+a\s+single|not\s+one|zero)\s+${WORD_GAP(6)}${PAYMENT_WORD}\b`,
+    String.raw`\bnever\s+${WORD_GAP(3)}${PAYMENT_WORD}\b`,
+    String.raw`\b(?:nobody|no one|none|no \w+)\s+(?:\w+\s+)?(?:has|have|had)\s+(?:yet\s+|ever\s+)?${PAYMENT_WORD}\b`,
+    String.raw`\b(?:nobody|no one|none|never)\s+(?:yet\s+|ever\s+)?${PAYMENT_WORD}\b`,
+    String.raw`\b(?:has|have|had|did|does|do|is|was|were)\s+not\s+(?:yet\s+|ever\s+|been\s+)?${PAYMENT_WORD}\b`,
+    String.raw`\b(?:hasn't|haven't|hadn't|didn't|isn't|wasn't|weren't)\s+(?:yet\s+|ever\s+|been\s+)?${PAYMENT_WORD}\b`,
+    String.raw`\bnot\s+(?:yet\s+)?${PAYMENT_WORD}\b`,
+    String.raw`\bunpaid\b`,
+  ].join("|"),
+  "gi",
+);
+
+/** Whether text affirms a payment; a negation counts only when it directly governs the payment verb. */
+export function showsPayment(value: string): boolean {
+  const affirmative = value.replace(NEGATED_PAYMENT, "");
+  return /\bpaid\b|\bprepaid\b|signed a paid|\bpurchased\b/i.test(affirmative);
 }
 
-function ignoresDefense(defense: string, why: string): boolean {
+const STATED_INTENT = /\bsaid (?:they|he|she) would pay\b|\bwould pay\b|\bintend(?:s|ed)? to pay\b|\bpromised to pay\b/i;
+
+/** Why a statement labeled supported_evidence cannot carry that label, or null when it can. */
+function supportedEvidenceConflict(request: RedTeamRequest, statement: string, note: string): string | null {
+  const combined = `${statement} ${note}`;
+  if (request.assessments.some((source) => /simulat|hypothetical/i.test(source.text))) {
+    if (/pay|pain|demand|adopt/i.test(combined)) {
+      return "A simulated customer opinion cannot be labeled supported evidence.";
+    }
+  }
+  if (
+    request.assessments.some((source) => /ship in a sprint|can copy|copy instantly/i.test(source.text)) &&
+    /no moat|displace|erase|customers will switch/i.test(statement)
+  ) {
+    return "Ability to copy is not supported evidence of displacement.";
+  }
+  if (
+    request.assessments.some((source) => /total market|\$\d|\bbillion\b|\bTAM\b/i.test(source.text)) &&
+    /\$\d|\bbillion\b|total market|\bTAM\b/i.test(statement)
+  ) {
+    return "An unsourced market-size claim cannot be labeled supported evidence.";
+  }
+  if (
+    request.assessments.some((source) =>
+      /will not pay|willingness to pay: low|nobody i know would buy/i.test(source.text),
+    ) &&
+    /will not pay|won't pay|nobody will buy/i.test(statement)
+  ) {
+    return "An unsupported refusal-to-pay claim cannot be labeled supported evidence.";
+  }
+  if (STATED_INTENT.test(statement) &&
+      !showsPayment(`${combined} ${request.founderDefense ?? ""}`)) {
+    return "A stated intention to pay is not supported evidence of payment.";
+  }
+  if (sharedSentences(request.assessments).length > 0 &&
+      /independently confirmed|both agents prove|confirmed by both/i.test(combined)) {
+    return "Repeated wording is not supported evidence of independent confirmation.";
+  }
+  return null;
+}
+
+function evidenceConflict(request: RedTeamRequest, assumptions: unknown): string | null {
+  if (!Array.isArray(assumptions)) return "Assumptions must be an array.";
+  for (const item of assumptions) {
+    const record = asRecord(item);
+    if (!record || record.grounding !== "supported_evidence") continue;
+    const conflict = supportedEvidenceConflict(request, text(record.statement), text(record.evidenceNote));
+    if (conflict) return conflict;
+  }
+  return null;
+}
+
+function ignoresDefense(defense: string, counterCase: string): boolean {
   if (!/paid contract|signed a paid|purchased/i.test(defense)) return false;
-  if (!/no evidence|nobody has paid|unproven willingness|untested willingness/i.test(why)) {
+  if (!/no evidence|nobody has paid|unproven willingness|untested willingness/i.test(counterCase)) {
     return false;
   }
-  return !/paid contract|signed a paid|purchased/i.test(why);
+  return !/paid contract|signed a paid|purchased/i.test(counterCase);
 }
 
 function missingRoles(assessments: AssessmentSource[]): SpecialistRole[] {
   const present = new Set(assessments.map((source) => source.role));
   return SPECIALIST_ROLES.filter((role) => !present.has(role));
+}
+
+function scoreText(source: AssessmentSource | undefined): string {
+  if (source?.score === undefined) return "unavailable";
+  return `${source.score}/${SPECIALIST_SCORE_SPECS[source.role].max}`;
 }
 
 function catalog(request: RedTeamRequest): string {
@@ -284,13 +386,23 @@ function catalog(request: RedTeamRequest): string {
   for (const source of request.assessments) {
     lines.push(
       `- id: ${source.id} role: ${source.role} position: ${source.positionLabel}${
-        source.score === undefined ? "" : ` score: ${source.score}`
+        source.score === undefined ? "" : ` ${SPECIALIST_SCORE_SPECS[source.role].field}: ${scoreText(source)}`
       }`,
     );
     lines.push(source.text);
   }
   lines.push("", "FOUNDER DEFENSE:", request.founderDefense?.trim() || "(none)");
   return lines.join("\n");
+}
+
+function slotAssignment(request: RedTeamRequest, role: SpecialistRole, index: number): string {
+  const source = request.assessments.find((item) => item.role === role);
+  if (!source) return `Slot ${index + 1}: ${role}; source id: unavailable (assessment missing)`;
+  const field = SPECIALIST_SCORE_SPECS[role].field;
+  const line = `Slot ${index + 1}: ${role}; source id: ${source.id}; conclusion to quote: "${conclusionOf(source)}"; position label: ${source.positionLabel}; ${field} ${scoreText(source)}`;
+  if (role !== "competitor" || source.score === undefined) return line;
+  const angle = competitorChallengeAngle(source.score);
+  return `${line}; competitorAngle must be "${angle}": argue ${ANGLE_TEXT[angle]}`;
 }
 
 export function assessmentFromMessage(message: DebateMessage): AssessmentSource | null {
@@ -300,7 +412,7 @@ export function assessmentFromMessage(message: DebateMessage): AssessmentSource 
   const envelope = message.envelope;
   const score = getPrimaryScore(envelope);
   const { field, max } = SPECIALIST_SCORE_SPECS[message.speaker];
-  const text = [
+  const body = [
     envelope.summary,
     envelope.rationale,
     envelope.positionLabel,
@@ -315,31 +427,40 @@ export function assessmentFromMessage(message: DebateMessage): AssessmentSource 
     id: message.id,
     role: message.speaker,
     positionLabel: envelope.positionLabel,
-    ...(envelope.vc ? { score: envelope.vc.score } : {}),
-    text,
+    ...(score === null ? {} : { score }),
+    conclusion: envelope.summary,
+    text: body,
   };
 }
 
-export function renderRedTeamCard(review: Normalized): string {
+function renderRedTeamCard(review: Normalized): string {
   const lines = ["RED TEAM SUMMARY:", review.summary, ""];
   review.challenges.forEach((challenge, index) => {
     lines.push(`CHALLENGE ${index + 1}:`);
+    lines.push(`Target Agent: ${ROLE_LABEL[challenge.target]}`);
     if (challenge.status === "unavailable") {
-      lines.push(`Target Agent: ${ROLE_LABEL[challenge.target]}`);
-      lines.push("Specific Claim: unavailable");
-      lines.push(`Why It Is Weak: unavailable — ${challenge.reason}`);
-      lines.push("What Must Be True For This Claim To Hold: unavailable");
+      lines.push(`Challenged Decision: unavailable — ${challenge.reason}`);
+      lines.push("Counter-Case: unavailable");
+      lines.push("Evidence: unavailable");
+      lines.push("Question To Answer: unavailable");
     } else {
-      lines.push(`Target Agent: ${ROLE_LABEL[challenge.target!]}`);
-      lines.push(`Specific Claim: ${challenge.claim}`);
-      lines.push(`Why It Is Weak: ${challenge.why}`);
-      lines.push(`What Must Be True For This Claim To Hold: ${challenge.must}`);
+      lines.push(`Challenged Decision: "${challenge.decision}" (${challenge.scoreField}: ${challenge.score})`);
+      if (challenge.target === "competitor" && review.competitorAngle !== "unavailable") {
+        lines.push(`Angle: ${ANGLE_TEXT[review.competitorAngle]}`);
+      }
+      lines.push(`Counter-Case: ${challenge.counterCase}`);
+      lines.push(`Evidence: ${challenge.evidence}${challenge.evidenceNote !== "none" ? ` — ${challenge.evidenceNote}` : ""}`);
+      lines.push(`Question To Answer: ${challenge.question}`);
     }
     lines.push("");
   });
-  lines.push("BIGGEST CONTRADICTION:", review.contradiction, "");
-  lines.push("MOST IMPORTANT UNRESOLVED ISSUE:", review.question, "");
-  lines.push("WHO SHOULD REVISE:", review.revision);
+  lines.push("BIGGEST RISK:");
+  lines.push(`Target Agent: ${ROLE_LABEL[review.biggestRisk.target]}`);
+  lines.push(`Decision: "${review.biggestRisk.decision}"`);
+  lines.push(`Why It Is The Most Wrong Decision: ${review.biggestRisk.why}`);
+  if (review.missing.length > 0) {
+    lines.push("", `Missing assessments: ${review.missing.map((role) => ROLE_LABEL[role]).join(", ")}.`);
+  }
   return lines.join("\n");
 }
 
@@ -351,9 +472,9 @@ function normalize(request: RedTeamRequest, parsed: unknown): RedTeamResult | { 
   if (!record) return invalid("The model response must be a JSON object.");
   const fields = asRecord(record.fields);
   if (!fields) return invalid("The response is missing fields.");
-  const summary = typeof record.summary === "string" ? record.summary.trim() : "";
+  const summary = text(record.summary);
   if (!oneSentence(summary)) return invalid("RED TEAM SUMMARY must be one sentence.");
-  const positionLabel = typeof record.positionLabel === "string" ? record.positionLabel.trim().toLowerCase() : "";
+  const positionLabel = text(record.positionLabel).toLowerCase();
   if (["invest", "pivot", "pass"].includes(positionLabel)) {
     return invalid("Red Team cannot emit a Chair verdict.");
   }
@@ -395,237 +516,156 @@ function normalize(request: RedTeamRequest, parsed: unknown): RedTeamResult | { 
       }
     }
   }
+  const recordedScores = request.assessments.flatMap((source) => (source.score === undefined ? [] : [source.score]));
+  const outsideSlots = scoreProposal(
+    [["summary", summary], ...risks.map((risk, index) => [`risks[${index}]`, risk] as [string, string]), ...claimText(record.assumptions)],
+    recordedScores,
+  );
+  if (outsideSlots) return outsideSlots;
 
-  const status = stringList(fields.challengeStatus, SPECIALIST_ROLES.length);
-  const target = stringList(fields.challengeTarget, SPECIALIST_ROLES.length);
-  const source = stringList(fields.challengeSource, SPECIALIST_ROLES.length);
-  const claim = stringList(fields.challengeClaim, SPECIALIST_ROLES.length);
-  const anchor = stringList(fields.challengeAnchor, SPECIALIST_ROLES.length);
-  const why = stringList(fields.challengeWhy, SPECIALIST_ROLES.length);
-  const must = stringList(fields.challengeMust, SPECIALIST_ROLES.length);
-  const unavailable = stringList(fields.challengeUnavailable, SPECIALIST_ROLES.length);
-  const flawType = stringList(fields.challengeFlawType, SPECIALIST_ROLES.length);
-  const slotSupportsScore = stringList(fields.challengeSupportsScore, SPECIALIST_ROLES.length);
+  const count = SPECIALIST_ROLES.length;
+  const status = stringList(fields.challengeStatus, count);
+  const target = stringList(fields.challengeTarget, count);
+  const sourceIds = stringList(fields.challengeSource, count);
+  const decision = stringList(fields.challengeDecision, count);
+  const counterCase = stringList(fields.challengeCounterCase, count);
+  const evidenceType = stringList(fields.challengeEvidence, count);
+  const evidenceNote = stringList(fields.challengeEvidenceNote, count);
+  const question = stringList(fields.challengeQuestion, count);
+  const unavailable = stringList(fields.challengeUnavailable, count);
   if (
-    !status || !target || !source || !claim || !anchor || !why || !must || !unavailable ||
-    !flawType || !slotSupportsScore
+    !status || !target || !sourceIds || !decision || !counterCase || !evidenceType || !evidenceNote ||
+    !question || !unavailable
   ) {
-    return invalid("Red Team must return four role-specific challenge slots.");
+    return invalid("Red Team must return four decision-challenge slots.");
   }
 
   const defense = request.founderDefense?.trim() ?? "";
   const challenges: ChallengeSlot[] = [];
-  for (let i = 0; i < SPECIALIST_ROLES.length; i += 1) {
+  for (let i = 0; i < count; i += 1) {
     const assigned = SPECIALIST_ROLES[i];
+    const { field } = SPECIALIST_SCORE_SPECS[assigned];
     if (roleFrom(target[i]) !== assigned) {
-      return invalid("Challenge slots must review vc, customer, competitor, engineer once each in that order.");
+      return invalid("Challenge slots must challenge vc, customer, competitor, engineer once each in that order.");
     }
-    if (status[i] === "unavailable") {
+    const supplied = request.assessments.find((source) => source.role === assigned);
+    if (!supplied) {
+      if (status[i] !== "unavailable") {
+        return invalid(`The ${ROLE_LABEL[assigned]} assessment is missing, so its slot must be unavailable.`);
+      }
+      if ([sourceIds[i], decision[i], counterCase[i], evidenceType[i], evidenceNote[i], question[i]]
+        .some((value) => value !== "unavailable")) {
+        return invalid("An unavailable slot cannot contain a fabricated source or decision.");
+      }
       if (!unavailable[i] || unavailable[i] === "unavailable") {
         return invalid("An unavailable challenge slot must include a reason.");
-      }
-      if ([source[i], claim[i], anchor[i], why[i], must[i]].some((value) => value !== "unavailable")) {
-        return invalid("An unavailable slot cannot contain a fabricated source or claim.");
-      }
-      if (flawType[i] !== "unavailable" || slotSupportsScore[i] !== "unavailable") {
-        return invalid("An unavailable challenge slot cannot classify a flaw or score support.");
       }
       challenges.push({
         status: "unavailable",
         target: assigned,
         sourceId: "unavailable",
-        claim: "unavailable",
-        anchor: "unavailable",
-        why: "unavailable",
-        must: "unavailable",
+        decision: "unavailable",
+        scoreField: field,
+        score: "unavailable",
+        counterCase: "unavailable",
+        evidence: "unavailable",
+        evidenceNote: "unavailable",
+        question: "unavailable",
         reason: unavailable[i],
-        flawType: "unavailable",
-        supportsScore: "unavailable",
       });
       continue;
     }
-    if (status[i] !== "substantive") return invalid("Challenge status must be substantive or unavailable.");
-    const role = roleFrom(target[i]);
-    const cited = ids.get(source[i]);
-    if (!role || !cited || cited.role !== role) {
-      return invalid("A challenge source is outside the supplied assessments.");
+    if (status[i] !== "substantive") {
+      return invalid(`Every supplied specialist gets one decision challenge; the ${ROLE_LABEL[assigned]} slot is not substantive.`);
     }
-    if (!hasAnchor(blob(cited), anchor[i]) || !claim[i].toLowerCase().includes(anchor[i].toLowerCase())) {
-      return invalid("A challenge must quote or faithfully include a fragment of the cited claim.");
+    if (ids.get(sourceIds[i]) !== supplied) {
+      return invalid("A challenge source is outside the supplied assessments or names the wrong role.");
     }
-    if (why[i].length < 20 || must[i].length < 20) {
-      return invalid("Each substantive challenge needs a weakness and a condition.");
+    if (!quotesDecision(supplied, decision[i])) {
+      return invalid(`The ${ROLE_LABEL[assigned]} challengeDecision must quote that agent's decision: ${quoteRule(supplied)}.`);
     }
-    if (ignoresDefense(defense, why[i])) {
+    if (counterCase[i].length < 40) {
+      return invalid(`The ${ROLE_LABEL[assigned]} challenge needs a concrete counter-case mechanism.`);
+    }
+    if (ignoresDefense(defense, counterCase[i])) {
       return invalid("A challenge cannot deny founder defense that was supplied.");
     }
-    if (!(FLAW_TYPES as readonly string[]).includes(flawType[i])) {
-      return invalid("Each substantive challenge must classify its flaw as one of the fixed flaw types.");
+    const grounding = evidenceType[i].toLowerCase();
+    if (!(GROUNDINGS as readonly string[]).includes(grounding)) {
+      return invalid("challengeEvidence must be founder_provided, supported_evidence, assumption, or unknown.");
     }
-    const normalizedSupports = slotSupportsScore[i].toLowerCase();
-    if (normalizedSupports !== "true" && normalizedSupports !== "false") {
-      return invalid("challengeSupportsScore must be true or false.");
+    const note = evidenceNote[i] && evidenceNote[i].toLowerCase() !== "unavailable" ? evidenceNote[i] : "none";
+    if (grounding === "supported_evidence") {
+      if (note.toLowerCase() === "none" || note.length < 8) {
+        return invalid("A counter-case labeled supported_evidence needs an evidence note.");
+      }
+      const conflict = supportedEvidenceConflict(request, counterCase[i], note);
+      if (conflict) return invalid(conflict);
     }
+    if (/[\r\n]/.test(question[i]) || question[i].length < 12 || !question[i].endsWith("?")) {
+      return invalid(`The ${ROLE_LABEL[assigned]} challenge must end with one question for the rebuttal.`);
+    }
+    const inSlot = scoreProposal([
+      [`challengeCounterCase[${i}] (${ROLE_LABEL[assigned]})`, counterCase[i]],
+      [`challengeQuestion[${i}] (${ROLE_LABEL[assigned]})`, question[i]],
+      [`challengeEvidenceNote[${i}] (${ROLE_LABEL[assigned]})`, evidenceNote[i]],
+    ], recordedScores);
+    if (inSlot) return inSlot;
     challenges.push({
       status: "substantive",
-      target: role,
-      sourceId: cited.id,
-      claim: claim[i],
-      anchor: anchor[i],
-      why: why[i],
-      must: must[i],
+      target: assigned,
+      sourceId: supplied.id,
+      decision: decision[i],
+      scoreField: field,
+      score: scoreText(supplied),
+      counterCase: counterCase[i],
+      evidence: grounding as Grounding,
+      evidenceNote: note,
+      question: question[i],
       reason: "",
-      flawType: flawType[i],
-      supportsScore: normalizedSupports,
     });
   }
 
-  // Overturns the formerly narrative-only treatment of this block (Bharg, 2026-11-06): a
-  // contradiction that verifies against the supplied assessments AND passes the opposes()
-  // vocabulary check now prices a ledger deduction against contradictionTarget, classified
-  // verified_contradiction. Attribution is still guarded exactly as before — a source id that
-  // was never supplied, one agent named twice, or two agents whose assessments are the same
-  // claim all still fail the stage outright — and casing, phrasing, and leftover slot arrays
-  // are still normalised rather than rejected. What changed is that the "disagree" branch below
-  // (verified anchors that pass opposes()) is now also the only branch that prices anything;
-  // the "different positions" and unverified branches remain narrative, exactly as before.
-  const contradictionStatus =
-    typeof fields.contradictionStatus === "string" ? fields.contradictionStatus.trim().toLowerCase() : "";
-  const agents = stringList(fields.contradictionAgents) ?? [];
-  const contradictionSources = stringList(fields.contradictionSources) ?? [];
-  const contradictionAnchors = stringList(fields.contradictionAnchors) ?? [];
-  const explanation =
-    typeof fields.contradictionExplanation === "string" ? fields.contradictionExplanation.trim() : "";
-  let contradiction = "";
-  let contradictionTarget = "unavailable";
-  let contradictionAnchor = "unavailable";
-  let contradictionSupportsScore = false;
-  let contradictionPriceable = false;
-  if (
-    contradictionStatus === "present" &&
-    explanation &&
-    agents.length === 2 &&
-    contradictionSources.length === 2 &&
-    contradictionAnchors.length === 2
-  ) {
-    const pair = [0, 1].map((index) => {
-      const role = roleFrom(agents[index]);
-      const cited = ids.get(contradictionSources[index]);
-      return { role, cited, anchor: contradictionAnchors[index] };
-    });
-    if (pair.some((item) => !item.role || !item.cited || item.cited.role !== item.role)) {
-      return invalid("A contradiction cites an assessment that was not supplied.");
+  const competitor = request.assessments.find((source) => source.role === "competitor");
+  const angleText = text(fields.competitorAngle).toLowerCase();
+  let competitorAngle: Normalized["competitorAngle"] = "unavailable";
+  if (competitor) {
+    if (!(COMPETITOR_CHALLENGE_ANGLES as readonly string[]).includes(angleText)) {
+      return invalid('competitorAngle must be "incumbent_response" or "upside".');
     }
-    if (pair[0].role === pair[1].role) return invalid("A contradiction needs two agents.");
-    if (isNearIdentical(pair[0].cited!.text, pair[1].cited!.text)) {
-      return invalid("A contradiction needs two assessments that actually differ, not the same claim from two roles.");
-    }
-    const first = pair[0];
-    const second = pair[1];
-    const firstLabel = ROLE_LABEL[first.role!];
-    const secondLabel = ROLE_LABEL[second.role!];
-    // An anchor that cannot be traced back to the cited assessment is dropped rather than
-    // reproduced: the disagreement is still recorded, but no unverified quote is published.
-    const verified = pair.every((item) => hasAnchor(blob(item.cited!), item.anchor));
-    if (verified) {
-      // A verified contradiction must name which pair member it falsifies and whether that
-      // claim actually supported the agent's own score, same as a challenge slot.
-      const targetRole = roleFrom(
-        typeof fields.contradictionTarget === "string" ? fields.contradictionTarget : "",
+    competitorAngle = angleText as CompetitorChallengeAngle;
+    if (competitor.score !== undefined && competitorAngle !== competitorChallengeAngle(competitor.score)) {
+      return invalid(
+        `A threatScore of ${competitor.score} must be challenged on ${ANGLE_TEXT[competitorChallengeAngle(competitor.score)]}.`,
       );
-      if (!targetRole || (targetRole !== first.role && targetRole !== second.role)) {
-        return invalid("A contradiction's target must name one of the two disputing agents.");
-      }
-      if (typeof fields.contradictionSupportsScore !== "boolean") {
-        return invalid("contradictionSupportsScore must be boolean.");
-      }
-      contradictionTarget = targetRole;
-      contradictionAnchor = targetRole === first.role ? first.anchor : second.anchor;
-      contradictionSupportsScore = fields.contradictionSupportsScore;
     }
-    if (!verified) {
-      contradiction = `${firstLabel} and ${secondLabel} were reported as disagreeing. ${explanation} The quoted anchors could not be verified against the supplied assessments, so this record does not reproduce them.`;
-    } else if (opposes(first.anchor, second.anchor)) {
-      contradiction = `${firstLabel} and ${secondLabel} disagree. ${firstLabel} claims "${first.anchor}" while ${secondLabel} claims "${second.anchor}". ${explanation}`;
-      contradictionPriceable = true;
-    } else {
-      // A claimed contradiction the vocabulary cannot confirm is recorded as a difference in
-      // position: both anchors are verified quotes from two distinct supplied agents, so nothing
-      // is invented either way, and nothing is priced either way.
-      contradiction = `${firstLabel} claims "${first.anchor}" while ${secondLabel} claims "${second.anchor}". These are recorded as different positions rather than a direct contradiction. ${explanation}`;
-    }
-  } else if (contradictionStatus === "present") {
-    contradiction = explanation
-      ? `The Red Team recorded a disagreement it did not attribute to two supplied claims. ${explanation}`
-      : "The Red Team recorded no attributable contradiction in the supplied claims.";
-  } else if (explanation) {
-    contradiction = /no contradiction/i.test(explanation) ? explanation : `No contradiction was recorded. ${explanation}`;
-  } else {
-    contradiction = "No contradiction was recorded in the supplied claims.";
   }
 
-  // A statement or a question is accepted here: the prompt asks for statements, but a
-  // prose field must never be able to reject an otherwise valid review.
-  const question = typeof fields.unansweredQuestion === "string" ? fields.unansweredQuestion.trim() : "";
-  if (!question || /[\r\n]/.test(question)) return invalid("The unresolved issue must be one non-empty line.");
+  const riskTarget = roleFrom(text(fields.biggestRiskTarget));
+  const riskSource = request.assessments.find((source) => source.role === riskTarget);
+  if (!riskTarget || !riskSource) {
+    return invalid("The biggest risk must name a supplied specialist.");
+  }
+  const riskDecision = text(fields.biggestRiskDecision);
+  if (!quotesDecision(riskSource, riskDecision)) {
+    return invalid(`biggestRiskDecision must quote the ${ROLE_LABEL[riskTarget]}'s decision: ${quoteRule(riskSource)}.`);
+  }
+  const riskWhy = text(fields.biggestRiskWhy);
+  if (riskWhy.length < 20) return invalid("The biggest risk must say why that decision is the most wrong.");
+  const inRisk = scoreProposal([["biggestRiskWhy", riskWhy]], recordedScores);
+  if (inRisk) return inRisk;
 
-  if (typeof fields.revisionWarranted !== "boolean") {
-    return invalid("revisionWarranted must be boolean.");
-  }
-  const revisionTarget = typeof fields.revisionTarget === "string" ? fields.revisionTarget.trim() : "";
-  const revisionPosition = typeof fields.revisionPosition === "string" ? fields.revisionPosition.trim() : "";
-  const revisionReason = typeof fields.revisionReason === "string" ? fields.revisionReason.trim() : "";
-  if (!revisionReason || /replacement score|should be \d+|change (?:the|their) score to \d+/i.test(revisionReason)) {
-    return invalid("Revision guidance cannot assign a replacement score.");
-  }
-  let revision = "";
-  if (fields.revisionWarranted) {
-    const role = roleFrom(revisionTarget);
-    const cited = request.assessments.find((source) => source.role === role);
-    if (!role || !cited || !citesPosition(cited, revisionPosition)) {
-      return invalid("Revision must cite a score or position that was actually supplied.");
-    }
-    revision = `${ROLE_LABEL[role]} should revise ${revisionPosition} because ${revisionReason} This does not assign a replacement score.`;
-  } else {
-    if (revisionTarget !== "unavailable" || revisionPosition !== "unavailable") {
-      return invalid("An unwarranted revision must not name a replacement position.");
-    }
-    revision = `No revision is warranted. ${revisionReason}`;
-  }
-  if (missing.length > 0) {
-    revision += ` Missing assessments: ${missing.map((role) => ROLE_LABEL[role]).join(", ")}.`;
-  }
-
-  const targeted = [
-    ...new Set(
-      challenges.flatMap((challenge) => (challenge.status === "substantive" ? [challenge.target] : [])),
-    ),
-  ];
-  const questions = challenges.flatMap((challenge) =>
-    challenge.status === "substantive" ? [challenge.must] : [],
-  );
   return {
     ok: true,
     value: {
       summary,
       challenges,
-      contradiction,
-      question,
-      revision,
+      competitorAngle,
+      biggestRisk: { target: riskTarget, decision: riskDecision, why: riskWhy },
       missing,
       reviewComplete,
-      targetedRoles: targeted,
-      questions: questions.length > 0 ? questions : [question],
-      sourceRefs: challenges.flatMap((challenge) =>
-        challenge.status === "substantive" ? [challenge.sourceId] : [],
-      ),
       assumptions: record.assumptions,
       risks,
-      revisionWarranted: fields.revisionWarranted,
-      contradictionTarget,
-      contradictionAnchor,
-      contradictionSupportsScore,
-      contradictionPriceable,
     },
   };
 }
@@ -633,6 +673,7 @@ function normalize(request: RedTeamRequest, parsed: unknown): RedTeamResult | { 
 function rewrite(review: Normalized): { raw: string; presentation: string } {
   const presentation = renderRedTeamCard(review);
   const slot = <T>(pick: (challenge: ChallengeSlot) => T) => review.challenges.map(pick);
+  const substantive = review.challenges.filter((challenge) => challenge.status === "substantive");
   const raw = JSON.stringify({
     summary: review.summary,
     rationale: presentation,
@@ -640,30 +681,27 @@ function rewrite(review: Normalized): { raw: string; presentation: string } {
     risks: review.risks,
     positionLabel: review.reviewComplete ? "challenge" : "partial",
     fields: {
-      targetedRoles: review.targetedRoles,
-      questions: review.questions,
-      sourceRefs: review.sourceRefs,
+      targetedRoles: substantive.map((challenge) => challenge.target),
+      questions: substantive.length > 0 ? substantive.map((challenge) => challenge.question) : [review.biggestRisk.why],
+      sourceRefs: substantive.map((challenge) => challenge.sourceId),
       presentation,
       reviewComplete: review.reviewComplete,
       missingAssessments: review.missing,
       challengeStatus: slot((challenge) => challenge.status),
       challengeTarget: slot((challenge) => challenge.target),
       challengeSource: slot((challenge) => challenge.sourceId),
-      challengeClaim: slot((challenge) => challenge.claim),
-      challengeAnchor: slot((challenge) => challenge.anchor),
-      challengeWhy: slot((challenge) => challenge.why),
-      challengeMust: slot((challenge) => challenge.must),
+      challengeDecision: slot((challenge) => challenge.decision),
+      challengeScoreField: slot((challenge) => challenge.scoreField),
+      challengeScore: slot((challenge) => challenge.score),
+      challengeCounterCase: slot((challenge) => challenge.counterCase),
+      challengeEvidence: slot((challenge) => challenge.evidence),
+      challengeEvidenceNote: slot((challenge) => challenge.evidenceNote),
+      challengeQuestion: slot((challenge) => challenge.question),
       challengeUnavailable: slot((challenge) => challenge.reason || "unavailable"),
-      challengeFlawType: slot((challenge) => challenge.flawType),
-      challengeSupportsScore: slot((challenge) => challenge.supportsScore),
-      revisionWarranted: review.revisionWarranted,
-      contradiction: review.contradiction,
-      contradictionTarget: review.contradictionTarget,
-      contradictionAnchor: review.contradictionAnchor,
-      contradictionSupportsScore: review.contradictionSupportsScore,
-      contradictionPriceable: review.contradictionPriceable,
-      unansweredQuestion: review.question,
-      revision: review.revision,
+      competitorAngle: review.competitorAngle,
+      biggestRiskTarget: review.biggestRisk.target,
+      biggestRiskDecision: review.biggestRisk.decision,
+      biggestRiskWhy: review.biggestRisk.why,
     },
   });
   return { raw, presentation };
@@ -690,10 +728,11 @@ export function buildRedTeamPrompt(
   };
   const prompt = buildGenerationPrompt(run, "red_team", "challenge", registry);
   if (!prompt.ok) return prompt;
+  const missing = missingRoles(request.assessments);
   return {
     ok: true,
     system: prompt.system,
-    user: `${prompt.user}\n\n${catalog(request)}\n\nREVIEW SLOT ASSIGNMENTS\n${SPECIALIST_ROLES.map((role, index) => `Slot ${index + 1}: ${role}; source id: ${request.assessments.find((source) => source.role === role)?.id ?? "unavailable (assessment missing)"}`).join("\n")}\n\nREVIEW COMPLETENESS: fields.reviewComplete must be ${missingRoles(request.assessments).length === 0}; fields.missingAssessments must be ${JSON.stringify(missingRoles(request.assessments))}. This depends on supplied assessments, not on whether challenges are substantive.\n\nCite only these source ids. Do not use claims from any other idea.`,
+    user: `${prompt.user}\n\n${catalog(request)}\n\nCHALLENGE SLOT ASSIGNMENTS\n${SPECIALIST_ROLES.map((role, index) => slotAssignment(request, role, index)).join("\n")}\n\nREVIEW COMPLETENESS: fields.reviewComplete must be ${missing.length === 0}; fields.missingAssessments must be ${JSON.stringify(missing)}.\n\nCite only these source ids. Do not use claims from any other idea.`,
   };
 }
 
@@ -817,10 +856,5 @@ export function presentationOrderValid(presentation: string): boolean {
   const first = presentation.indexOf("CHALLENGE 1:");
   const second = presentation.indexOf("CHALLENGE 2:");
   const body = presentation.slice(first, second);
-  return (
-    body.includes("Target Agent:") &&
-    body.includes("Specific Claim:") &&
-    body.includes("Why It Is Weak:") &&
-    body.includes("What Must Be True For This Claim To Hold:")
-  );
+  return SLOT_LABELS.every((label) => body.includes(label));
 }

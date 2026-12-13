@@ -28,7 +28,7 @@ const pointKeys: Record<RoleId, string[]> = {
   customer: ["pain", "willingnessToPay", "workaround", "switchingCost", "adoptionBarrier"],
   competitor: ["incumbent", "crushPlan", "weakMoat", "copyabilityRisk", "distributionDisadvantage", "dangerousMove", "founderQuestion", "verdict"],
   engineer: ["dependencies", "operationalRisk", "firstBuild", "sequencing", "buildRisk"],
-  red_team: ["unansweredQuestion", "contradictionExplanation", "revisionReason"],
+  red_team: ["biggestRiskWhy"],
   chair: ["strongestArgument", "outweighedArgument", "weakestAssumption", "brutalSummary", "evidenceWeighting", "finalNote"],
 };
 const riskKeys = ["biggestFundabilityRisk", "biggestRisk", "biggestUnresolvedRisk", "weakMoat", "buildRisk"];
@@ -78,8 +78,8 @@ export type ChallengeView = {
   slot: number;
   challenger: AgentMeta;
   target: AgentView;
-  claim: string | null;
-  challengeWhy: string | null;
+  decision: string | null;
+  counterCase: string | null;
   response: string | null;
   responsePending: boolean;
 };
@@ -90,23 +90,27 @@ export type ChallengeSlotView = {
   slot: number;
   target: AgentView | null;
   status: ChallengeSlotStatus;
-  claim: string | null;
-  challengeWhy: string | null;
-  /** What would have to be true for the challenged claim to hold. */
-  must: string | null;
+  /** The specialist's own conclusion, quoted by the Red Team. */
+  decision: string | null;
+  /** The challenged score as recorded, e.g. "adoptionScore 40/100". Never a proposed score. */
+  scoreLabel: string | null;
+  counterCase: string | null;
+  evidence: string | null;
+  /** The one question the specialist must answer in its rebuttal. */
+  question: string | null;
   /** The Red Team's own reason when it filed no challenge for this slot. */
   reason: string | null;
   response: string | null;
+  /** The rebuttal's direct answer to the question, when it gave one. */
+  answer: string | null;
   responsePending: boolean;
 };
 
-/** What the Red Team asked a specialist to reconsider. Never a replacement score. */
-export type RevisionView = {
-  warranted: boolean;
+/** The single decision the Red Team judged most wrong across the committee. */
+export type BiggestRiskView = {
   target: AgentView | null;
-  position: string | null;
-  positionScore: number | null;
-  reason: string | null;
+  decision: string | null;
+  why: string | null;
 };
 
 export type VerdictDetail = {
@@ -150,7 +154,7 @@ export type CommitteeView = {
   specialists: AgentView[];
   challenges: ChallengeView[];
   challengeSlots: ChallengeSlotView[];
-  revision: RevisionView | null;
+  biggestRisk: BiggestRiskView | null;
   rebuttals: RebuttalView[];
   prompts: Array<{ label: string; target: AgentMeta }>;
   verdict: string | null;
@@ -230,10 +234,10 @@ function pointsFrom(source: RoleEnvelope | undefined, report: string | null, ris
   };
   for (const key of pointKeys[source.role]) add(labelFor(key), textValue(source.fields[key]));
   if (source.role === "red_team") {
-    stringList(source.fields.challengeClaim).forEach((claim, index) => {
-      const why = stringList(source.fields.challengeWhy)[index];
-      add(`Challenge ${index + 1}`, textValue(claim));
-      add(`Challenge ${index + 1} reason`, textValue(why));
+    stringList(source.fields.challengeDecision).forEach((decision, index) => {
+      const counterCase = stringList(source.fields.challengeCounterCase)[index];
+      add(`Challenged decision ${index + 1}`, textValue(decision));
+      add(`Counter-case ${index + 1}`, textValue(counterCase));
     });
   }
   if (source.role === "chair" && source.decision) {
@@ -397,23 +401,31 @@ function challengeSlotsFor(run: DebateRun, specialists: AgentView[]): ChallengeS
   if (!review) return [];
   const targets = stringList(review.fields.challengeTarget);
   const statuses = stringList(review.fields.challengeStatus);
-  const claims = stringList(review.fields.challengeClaim);
-  const reasons = stringList(review.fields.challengeWhy);
-  const musts = stringList(review.fields.challengeMust);
+  const decisions = stringList(review.fields.challengeDecision);
+  const scoreFields = stringList(review.fields.challengeScoreField);
+  const scores = stringList(review.fields.challengeScore);
+  const counterCases = stringList(review.fields.challengeCounterCase);
+  const evidence = stringList(review.fields.challengeEvidence);
+  const questions = stringList(review.fields.challengeQuestion);
   const declined = stringList(review.fields.challengeUnavailable);
   const slotFor = (slot: number, targetId: string, status: ChallengeSlotStatus): ChallengeSlotView => {
     const target = specialists.find((agent) => agent.id === targetId) ?? null;
     const rebuttal = target ? envelope(run, target.id as SpecialistRole, "rebuttal") : undefined;
     const substantive = status === "substantive";
+    const score = substantive ? textValue(scores[slot]) : null;
+    const scoreField = substantive ? textValue(scoreFields[slot]) : null;
     return {
       slot,
       target,
       status,
-      claim: substantive ? textValue(claims[slot]) : null,
-      challengeWhy: substantive ? textValue(reasons[slot]) : null,
-      must: substantive ? textValue(musts[slot]) : null,
+      decision: substantive ? textValue(decisions[slot]) : null,
+      scoreLabel: score && scoreField ? `${scoreField} ${score}` : null,
+      counterCase: substantive ? textValue(counterCases[slot]) : null,
+      evidence: substantive ? textValue(evidence[slot])?.replaceAll("_", " ") ?? null : null,
+      question: substantive ? textValue(questions[slot]) : null,
       reason: substantive ? null : textValue(declined[slot]),
       response: rebuttal?.summary ?? null,
+      answer: textValue(rebuttal?.fields.challengeAnswer),
       responsePending: !rebuttal,
     };
   };
@@ -435,27 +447,21 @@ function challengesFor(slots: ChallengeSlotView[]): ChallengeView[] {
       slot: slot.slot,
       challenger: byId.red_team,
       target: slot.target,
-      claim: slot.status === "legacy" ? null : slot.claim,
-      challengeWhy: slot.challengeWhy,
+      decision: slot.status === "legacy" ? null : slot.decision,
+      counterCase: slot.counterCase,
       response: slot.response,
       responsePending: slot.responsePending,
     }));
 }
 
-function revisionFrom(run: DebateRun, specialists: AgentView[]): RevisionView | null {
+function biggestRiskFrom(run: DebateRun, specialists: AgentView[]): BiggestRiskView | null {
   const review = envelope(run, "red_team", "challenge");
-  if (!review) return null;
-  const warranted = review.fields.revisionWarranted === true;
-  const targetId = textValue(review.fields.revisionTarget);
-  const position = textValue(review.fields.revisionPosition);
-  const reason = textValue(review.fields.revisionReason);
-  const named = Number(position);
+  const targetId = textValue(review?.fields.biggestRiskTarget);
+  if (!review || !targetId) return null;
   return {
-    warranted,
-    target: warranted && targetId ? specialists.find((agent) => agent.id === roleFrom(targetId)) ?? null : null,
-    position: warranted ? position : null,
-    positionScore: warranted && position != null && Number.isInteger(named) && named >= 0 ? named : null,
-    reason,
+    target: specialists.find((agent) => agent.id === roleFrom(targetId)) ?? null,
+    decision: textValue(review.fields.biggestRiskDecision),
+    why: textValue(review.fields.biggestRiskWhy),
   };
 }
 
@@ -608,7 +614,7 @@ export function toCommitteeView(run: DebateRun | null): CommitteeView {
     specialists,
     challenges,
     challengeSlots,
-    revision: revisionFrom(active, specialists),
+    biggestRisk: biggestRiskFrom(active, specialists),
     rebuttals: specialists.map((agent) => {
       const response = envelope(active, agent.id as SpecialistRole, "rebuttal");
       return { agent, targeted: challenges.some((challenge) => challenge.target.id === agent.id),
@@ -663,6 +669,7 @@ function spec(
   summary: string,
   changeReason: string | null,
   rationale = summary,
+  changed = stage === "rebuttal",
 ): RoleEnvelope {
   return {
     schemaVersion: 1,
@@ -675,7 +682,7 @@ function spec(
       : [],
     risks: role === "engineer" ? ["Evidence normalization may slip the first delivery."] : [],
     positionLabel,
-    changed: stage === "rebuttal",
+    changed: stage === "rebuttal" && changed,
     changeReason,
     fields,
     decision: null,
@@ -717,58 +724,57 @@ export const demoRun: DebateRun = {
     message("a2", "customer", "assessment", "Operators would pay if this removes the audit scramble.", spec("customer", "assessment", "Operators would trial this beside a scheduled audit.", { adoptionScore: 80, report: "Operators would trial this if it removes the week before an audit.", pain: "Audit week consumes the operations lead.", willingnessToPay: "A subscription is plausible only beside a scheduled audit." }, "Operators would pay if this removes the audit scramble.", null), `${time}00:18.000Z`),
     message("a3", "competitor", "assessment", "Incumbents can bundle this unless the workflow becomes sticky.", spec("competitor", "assessment", "WATCH", { threatScore: 60, report: "An EHR suite can ship a shallow checklist unless the evidence workflow is hard to copy.", incumbent: "The clinic's current EHR suite", crushPlan: "Bundle a checklist into the existing chart.", weakMoat: "A document export is easy to copy.", verdict: "An EHR vendor ships this checklist in a sprint." }, "Incumbents can bundle this unless the workflow becomes sticky.", null), `${time}00:34.000Z`),
     message("a4", "engineer", "assessment", "The integration path is feasible with a narrow first connector.", spec("engineer", "assessment", "One connector is buildable; normalization is the hard part.", { feasibilityScore: 80, report: "A narrow connector is buildable; normalizing evidence across systems is the hard part.", dependencies: "One EHR export is enough for a pilot.", buildRisk: "Evidence normalization can swallow the first release." }, "The integration path is feasible with a narrow first connector.", null), `${time}00:51.000Z`),
-    message("r1", "red_team", "challenge", "The openings treat an audit calendar as observed demand.", {
+    message("r1", "red_team", "challenge", "Each opening decision rests on an audit calendar rather than a buyer who has paid.", {
       schemaVersion: 1,
       role: "red_team",
       stage: "challenge",
-      summary: "The openings treat an audit calendar as observed demand.",
-      rationale: "Three openings assert demand, defensibility, or delivery without a recorded buyer action.",
+      summary: "Each opening decision rests on an audit calendar rather than a buyer who has paid.",
+      rationale: "The Red Team challenged each specialist's conclusion and score with a concrete counter-case.",
       assumptions: [{ statement: "A scheduled audit is not the same as a budget owner.", grounding: "assumption" }],
       risks: ["The committee may be scoring a calendar event as a market."],
-      positionLabel: "CHALLENGE",
+      positionLabel: "challenge",
       changed: null,
       changeReason: null,
       fields: {
-        report: "The openings assert adoption, defensibility, and delivery without a recorded buyer action.",
-        challengeStatus: ["substantive", "substantive", "substantive", "unavailable"],
+        report: "Each opening decision rests on an audit calendar rather than a buyer who has paid.",
+        challengeStatus: ["substantive", "substantive", "substantive", "substantive"],
         challengeTarget: ["vc", "customer", "competitor", "engineer"],
-        challengeClaim: [
-          "A budgeted audit week is not a venture-scale buyer.",
-          "Interest before an audit is not willingness to pay.",
-          "A checklist bundle is not a durable wedge.",
-          "unavailable",
+        challengeDecision: [
+          "Real pain, but the buyer is too broad for a venture check.",
+          "Operators would pay if this removes the audit scramble.",
+          "An EHR vendor ships this checklist in a sprint.",
+          "The integration path is feasible with a narrow first connector.",
         ],
-        challengeWhy: [
-          "The VC score assumes renewal that the brief does not show.",
-          "The customer position cites interest, not a paid pilot.",
-          "The competitor plan does not show why the workflow cannot be copied.",
-          "unavailable",
+        challengeScoreField: ["score", "adoptionScore", "threatScore", "feasibilityScore"],
+        challengeScore: ["84/100", "80/100", "60/100", "80/100"],
+        challengeCounterCase: [
+          "Audit prep is a once-a-year project fee, so a clinic that buys before its audit has no reason to renew afterwards and the revenue never compounds.",
+          "The operations lead already absorbs audit week with overtime and a shared checklist, so the subscription competes with a sunk cost rather than a felt budget line.",
+          "The EHR vendor already holds the chart and the audit export, so it ships a checklist tab and every clinic gets it free inside the contract it already pays.",
+          "Each clinic's EHR exports evidence in a different shape, so the one connector covers a fraction of pilots and normalization work lands before any clinic can use it.",
         ],
-        challengeMust: [
-          "A compliance lead with budget authority renews after the first audit.",
-          "At least one clinic pays for a notice before an audit date is set.",
-          "The evidence workflow holds data an EHR cannot expose without a rebuild.",
-          "unavailable",
+        challengeEvidence: ["assumption", "assumption", "assumption", "assumption"],
+        challengeEvidenceNote: ["none", "none", "none", "none"],
+        challengeQuestion: [
+          "What makes a clinic pay again after its first audit has passed?",
+          "Which clinic has paid, or committed budget, before an audit date was set?",
+          "What does the startup hold that the EHR vendor cannot ship in its own chart?",
+          "How many pilot clinics does the first connector actually cover?",
         ],
-        challengeUnavailable: [
-          "unavailable",
-          "unavailable",
-          "unavailable",
-          "The feasibility claim rests on one named connector, and the brief does not dispute that scope.",
-        ],
-        revisionWarranted: true,
-        revisionTarget: "customer",
-        revisionPosition: "80",
-        revisionReason: "The customer score still rests on interest before an audit rather than a paid pilot.",
+        challengeUnavailable: ["unavailable", "unavailable", "unavailable", "unavailable"],
+        competitorAngle: "incumbent_response",
+        biggestRiskTarget: "customer",
+        biggestRiskDecision: "Operators would pay if this removes the audit scramble.",
+        biggestRiskWhy: "Every other decision assumes a paying clinic, and the only support for one is interest expressed before an audit.",
       },
       decision: null,
       vc: null,
       competitor: null,
     }, `${time}01:05.000Z`),
-    message("b1", "vc", "rebuttal", "The initial market is narrower than the headline TAM suggests.", spec("vc", "rebuttal", "MAYBE", { score: 71, report: "The rebuttal narrows the buyer to compliance leads and cuts the score.", strongestInvestmentCase: "Compliance leads already feel the pain.", biggestFundabilityRisk: "Renewal after the audit is unproven." }, "The initial market is narrower than the headline TAM suggests.", "The initial wedge is smaller than the headline market."), `${time}01:25.000Z`),
-    message("b2", "customer", "rebuttal", "The proof is strongest when tied to a scheduled compliance event.", spec("customer", "rebuttal", "Payment only holds when an audit date is already booked.", { adoptionScore: 60, report: "Payment is plausible only when an audit date is already on the calendar." }, "The proof is strongest when tied to a scheduled compliance event.", "Urgency depends on a concrete audit deadline."), `${time}01:41.000Z`),
-    message("b3", "competitor", "rebuttal", "Workflow depth can protect the wedge, but it must arrive quickly.", spec("competitor", "rebuttal", "WATCH", { threatScore: 70, report: "The bundling threat is higher once the first workflow is only an export." }, "Workflow depth can protect the wedge, but it must arrive quickly.", "The bundling threat grew after the challenge."), `${time}01:59.000Z`),
-    message("b4", "engineer", "rebuttal", "The connector scope still holds at a narrow first integration.", spec("engineer", "rebuttal", "The connector scope still holds at a narrow integration.", { feasibilityScore: 80, report: "Nothing in the challenge touched delivery scope, so the build plan is unchanged." }, "The connector scope still holds at a narrow first integration.", "No Red Team challenge targeted feasibility, so the original estimate stands."), `${time}02:05.000Z`),
+    message("b1", "vc", "rebuttal", "The initial market is narrower than the headline TAM suggests.", spec("vc", "rebuttal", "MAYBE", { score: 71, report: "The rebuttal narrows the buyer to compliance leads and cuts the score.", strongestInvestmentCase: "Compliance leads already feel the pain.", biggestFundabilityRisk: "Renewal after the audit is unproven.", challengeAnswer: "Renewal is unproven: only clinics facing a recurring audit cycle would pay twice, which narrows the buyer and cuts the score." }, "The initial market is narrower than the headline TAM suggests.", "The initial wedge is smaller than the headline market."), `${time}01:25.000Z`),
+    message("b2", "customer", "rebuttal", "The proof is strongest when tied to a scheduled compliance event.", spec("customer", "rebuttal", "Payment only holds when an audit date is already booked.", { adoptionScore: 60, report: "Payment is plausible only when an audit date is already on the calendar.", challengeAnswer: "No clinic has paid yet; payment is plausible only when an audit date is already booked." }, "The proof is strongest when tied to a scheduled compliance event.", "Urgency depends on a concrete audit deadline."), `${time}01:41.000Z`),
+    message("b3", "competitor", "rebuttal", "Workflow depth can protect the wedge, but it must arrive quickly.", spec("competitor", "rebuttal", "WATCH", { threatScore: 70, report: "The bundling threat is higher once the first workflow is only an export.", challengeAnswer: "Nothing yet: the evidence workflow must hold audit history the EHR does not store, and it does not today." }, "Workflow depth can protect the wedge, but it must arrive quickly.", "The bundling threat grew after the challenge."), `${time}01:59.000Z`),
+    message("b4", "engineer", "rebuttal", "The connector scope still holds at a narrow first integration.", spec("engineer", "rebuttal", "One connector is buildable; normalization is the hard part.", { feasibilityScore: 80, report: "The pilot is limited to clinics on the one supported EHR, so the build plan is unchanged.", challengeAnswer: "The pilot is scoped to clinics on the one supported EHR." }, "The connector scope still holds at a narrow first integration.", "Pilots are limited to clinics on the supported EHR, so the original estimate stands.", "The connector scope still holds at a narrow first integration.", false), `${time}02:05.000Z`),
     message("c1", "chair", "verdict", "PIVOT: prove a paid compliance wedge before pursuing the broader operations platform.", {
       schemaVersion: 1,
       role: "chair",
@@ -790,7 +796,7 @@ export const demoRun: DebateRun = {
         fundability: 5,
         fundabilityReason: "A per-project fee starts small, and renewal after the first audit is unproven.",
         defensibility: 4,
-        defensibilityReason: "The workflow is specific but an EHR suite can bundle a shallow checklist into its chart.",
+        defensibilityReason: "The workflow is specific but an EHR suite can bundle a shallow checklist into its chart, and the Competitor's answer named no asset the EHR lacks.",
         brutalSummary: "A real compliance obligation with an unproven buyer: sell the deadline, not the operations platform.",
         strongestEvidence: "The operations lead already loses the week before an audit, and the brief names the exact workflow involved.",
         strongestArgument: "Compliance deadlines are dated and unavoidable, so urgency does not have to be manufactured.",
@@ -805,6 +811,13 @@ export const demoRun: DebateRun = {
         pivotDimension: "customer",
         pivotDirection: "Start with clinic compliance teams, not general practice operations.",
         finalNote: "Do not expand into clinic operations yet. Start with clinic compliance teams, not general practice operations.",
+        challengeReviewStatus: ["answered", "answered", "weak", "answered"],
+        challengeReviewNote: [
+          "The VC conceded renewal is unproven and narrowed the buyer.",
+          "The Customer admitted no clinic has paid and tied payment to a booked audit.",
+          "The Competitor named no asset the EHR vendor cannot ship.",
+          "The Engineer scoped pilots to the supported EHR.",
+        ],
         killRisks: [
           "The audit trigger may not create recurring urgency.",
           "Large EHR vendors can bundle a shallow version.",

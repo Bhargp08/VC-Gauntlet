@@ -12,10 +12,11 @@ Later agent sessions import `src/index.ts` and register role instructions with `
 
 ## Specialist scores for UI adapters
 
-- Assessment and rebuttal fields are VC `score` (0–100), Competitor `threatScore` (0–10), Customer `adoptionScore` (0–10), and Engineer `feasibilityScore` (0–10). All scores are integers. Customer adoption measures likelihood of adopting **and paying**; Engineer feasibility measures buildability. Higher Competitor scores mean a greater threat to the incumbent, not greater competitive risk for the startup.
+- Assessment and rebuttal fields are VC `score` (0–100), Competitor `threatScore` (0–100), Customer `adoptionScore` (0–100), and Engineer `feasibilityScore` (0–100). All scores are integers. Customer adoption measures likelihood of adopting **and paying**; Engineer feasibility measures buildability. Higher Competitor scores mean a greater threat to the incumbent, not greater competitive risk for the startup.
 - New generation requests Customer and Engineer scores alongside `positionLabel`. Supplied scores are validated; missing new scores remain valid for older responses. Schema version 1, positions, and existing role fields remain unchanged.
 - `SPECIALIST_SCORE_SPECS` exports each field name and native maximum. `getPrimaryScore(envelope)` returns its assessment/rebuttal score or `null` when missing. Import both from `src/index.ts`; fall back to position changes whenever either side lacks a score. Do not invent a numeric fallback or compare different agents' raw scores.
 - Rebuttals carry the revised score. `changed: false` retains the opening score when both Customer/Engineer scores are present; old position-only exchanges remain accepted. Later debate context includes recorded scores with their own scales.
+- There is no score ceiling or deduction bound on a rebuttal. A rebuttal may raise, lower, or hold its score; `changed` must match the movement and `changeReason` must say why. A change without a reason is rejected.
 
 ## Assessment reports
 
@@ -36,7 +37,7 @@ Later agent sessions import `src/index.ts` and register role instructions with `
 `src/vc.ts` registers the VC persona with `registerVcAgent(registry)` and runs one turn with `runVcTurn(run, client, registry)`. It reuses the shared envelope, `generateContribution`, and `completeTurn`; it does not define a second contract.
 
 - The phase picks the stage: assessment, rebuttal, or founder response.
-- A rebuttal must copy a phrase from the Red Team challenge into `fields.challengeReference`, and `changed` must match whether score or position differs from the opening. The opening stays in the transcript.
+- A rebuttal must copy a phrase from the Red Team challenge into `fields.challengeReference`, answer the challenge question in `fields.challengeAnswer` (required; `completeTurn` rejects a rebuttal without a nonempty answer), and set `changed` to match whether score or position differs from the opening. The opening stays in the transcript.
 - A founder response must keep the current VC position. Only a rebuttal can change it.
 - Failures fail the turn through `failTurn`; the run is retryable and nothing is recorded.
 
@@ -44,22 +45,35 @@ Later agent sessions import `src/index.ts` and register role instructions with `
 
 `src/competitor.ts` registers the incumbent persona with `registerCompetitorAgent(registry)` and runs one turn with `runCompetitorTurn(run, client, registry)`. It uses the same envelope. It does not score Venture Gauntlet, and it does not return a Chair verdict.
 
-- `threatScore` is an integer from 0 to 10. `positionLabel` and `fields.stance` are `NOT_A_THREAT`, `COPYABLE_FEATURE`, or `REAL_WEDGE`.
+- `threatScore` is an integer from 0 to 100; higher means a greater threat to incumbents. `positionLabel` and `fields.stance` are `NOT_A_THREAT`, `COPYABLE_FEATURE`, or `REAL_WEDGE`.
 - Hard VC and Competitor rejections keep the same accept/reject decisions. `parseContribution` sets `error.reason` to a stable sub-check id and prefixes `error.message` with `reason: `. That message is what `completeTurn` stores on `run.failure.message` and what the debate API returns as `error`. Examples: `competitor.threat_score.not_integer`, `competitor.stance.invalid`, `competitor.founder_question.missing_question_mark`, `vc.score.not_integer`, `vc.investment_position.invalid`.
 - Scorecard fields are `incumbent`, `crushPlan`, `weakMoat`, `copyabilityRisk`, `distributionDisadvantage`, `dangerousMove`, `founderQuestion`, and `verdict`.
 - A named incumbent the brief does not supply must appear in an assumption or unknown claim. Another labeled claim does not cover it. No citations.
-- A rebuttal quotes the Red Team challenge. Only a rebuttal can change the score or stance. The opening assessment stays in the transcript.
+- A rebuttal quotes the Red Team challenge and answers it in `fields.challengeAnswer`. Only a rebuttal can change the score or stance. The opening assessment stays in the transcript.
 
 ## Red Team
 
 `src/redTeam.ts` registers the persona with `registerRedTeamAgent(registry)`. `runRedTeamTurn(run, client, registry)` reviews the opening assessments already on the run. `generateRedTeamReview(request, client, registry)` reviews a supplied brief, ordered assessments, and optional founder defense without reading another run.
 
-- Output stays on the shared envelope. `summary` is one sentence. `rationale` and `fields.presentation` are the seven required sections in order. `fields.targetedRoles` and `fields.questions` stay populated for the debate orchestrator.
-- Parallel `fields.challenge*` arrays are length 3 and keep source contribution ids. Unavailable slots say `unavailable` and include a reason. They are not filled with invented claims.
-- A substantive challenge must quote an anchor that appears in the cited assessment. Source ids outside the supplied set are rejected. A simulated opinion, a copied-feature claim, a shared sentence, or an unsourced market or payment claim cannot be labeled `supported_evidence`.
-- `fields.reviewComplete` is false when a specialist assessment is missing, and the summary must say the review is not complete. `WHO SHOULD REVISE` cites a supplied position or says no revision is warranted. It does not assign a replacement score or a Chair verdict.
+- The Red Team challenges each specialist's **decision** (its conclusion plus primary score), not its reasoning. There is exactly one slot per specialist, in the order vc, customer, competitor, engineer, plus one biggest-risk block. It never proposes a number or score: a score word followed by a number, or `N/100`, that matches no specialist's recorded score is rejected in the summary, risks, assumptions, counter-cases, questions, evidence notes, and the biggest risk. Quoting any specialist's real recorded score is allowed. The rejection names the field (for example `challengeCounterCase[1] (Customer)` or `risks[0]`), the phrase, and the number.
+- Model-facing parallel arrays of length 4: `challengeStatus` (`substantive`/`unavailable`), `challengeTarget`, `challengeSource`, `challengeDecision` (a quote of that agent's decision; see the quote rule below), `challengeCounterCase` (concrete, at least 40 characters), `challengeEvidence` (a grounding label) with `challengeEvidenceNote`, `challengeQuestion` (one line ending in `?`), and `challengeUnavailable`. Arrays use `none`/`unavailable`, never empty strings, because `parseFields` drops them. A slot is `unavailable` only when that assessment is missing.
+- Scalars: `competitorAngle`, `biggestRiskTarget`, `biggestRiskDecision` (anchored quote), `biggestRiskWhy`, `missingAssessments`, `reviewComplete`. Code fills `challengeScoreField`, `challengeScore` (`72/100` or `unavailable`), `targetedRoles`, `questions`, `sourceRefs`, and `presentation` (RED TEAM SUMMARY, CHALLENGE 1–4, BIGGEST RISK).
+- Quote rule for `challengeDecision` and `biggestRiskDecision`: accept the specialist's exact position label (case and punctuation ignored, optionally with its own score, e.g. `MAYBE` or `MAYBE, 58/100`), the slot's offered conclusion, or a phrase of at least 8 normalized characters from that assessment, matched exactly or as a close paraphrase by `hasAnchor`. Each prompt slot offers `conclusion to quote:` — the specialist's summary sentence (`AssessmentSource.conclusion`), or the label plus score when that is under 8 characters — because VC labels such as `PASS` are too short for `hasAnchor`. The rejection message names this rule.
+- Competitor angle: `COMPETITOR_HIGH_THREAT_CUTOFF = 50` in `src/contract.ts`, read through `competitorChallengeAngle(threatScore)`. A threatScore of 50 or above must be `incumbent_response` (how an incumbent copies, bundles, or absorbs it); below 50 must be `upside` (why the startup could actually hurt incumbents). Do not restate the number elsewhere.
+- Source ids outside the supplied set are rejected. A simulated opinion, a copied-feature claim, a shared sentence, an unsourced market claim, or a stated intention to pay ("said they would pay", whole words only) without a shown payment cannot be labeled `supported_evidence`. `showsPayment` ignores a payment verb only when a negation governs it, including phrases with words in between ("nobody has paid", "none of them have paid", "not a single clinic has paid", "zero clinics have paid", "never actually paid", "unpaid"). Punctuation ends a negation's reach, so "not hypothetical: they paid" still shows payment.
+- `fields.reviewComplete` is false when a specialist assessment is missing, and the summary must say the review is not complete. The Red Team never assigns a replacement score or a Chair verdict.
 - Missing credentials, timeouts, provider failures, and invalid output fail without recording a sample critique.
-- `assessmentFromMessage` preserves claim grounding labels and evidence notes, each available primary score with its native scale, and the complete recorded envelope in the existing source text. The dedicated Red Team prompt uses this source context; it does not rely on the generic later-turn renderer to recover discarded metadata. Source IDs and the Red Team output format remain unchanged.
+- `assessmentFromMessage` preserves claim grounding labels and evidence notes, each available primary score with its native scale, and the complete recorded envelope in the existing source text. The dedicated Red Team prompt uses this source context; it does not rely on the generic later-turn renderer to recover discarded metadata. `assessmentFromMessage` sets `score` from `getPrimaryScore` for every specialist.
+
+## Chair review of Red Team challenges
+
+- `challengeExchanges(run)` in `src/chair.ts` pairs each Red Team slot with the specialist's `challengeAnswer`, change flag, reason, and score movement; the Chair dossier lists them under RED TEAM CHALLENGES AND ANSWERS and marks a missing answer UNANSWERED.
+- The Chair returns `challengeReviewStatus` and `challengeReviewNote`, four entries each in specialist order. Status is `answered`, `weak`, or `unanswered`. A challenged specialist with no `challengeAnswer` (only possible in records that predate the required field) must be `unanswered`; one that answered cannot be. Every `weak` or `unanswered` entry must name that specialist in its dimension reason: VC in `fundabilityReason`, Customer in `demandReason`, Competitor in `defensibilityReason`, Engineer in `buildabilityReason`. Names match plurals and role words: VC/VCs/investor, Engineer/engineers/engineering/CTO.
+- The formatted verdict adds a RED TEAM CHALLENGES section after WHAT CHANGED DURING DEBATE. There are no point deductions; the consequence is the Chair's judgment.
+
+## Test fixtures
+
+- Invented test briefs (DentFill AI, SyllabusSync, StockSignal, VetRecap) live in `src/fixtures/`. Each file opens with `// INVENTED FIXTURE DATA.` and is imported only by `*.test.ts`; `src/fixtureBriefs.test.ts` fails if production source imports them. The server bundle builds from `src/production.ts`, so fixtures stay out of `dist`.
 
 
 ## Integrated API and live UI

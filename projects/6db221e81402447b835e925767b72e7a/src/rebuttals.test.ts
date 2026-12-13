@@ -9,6 +9,10 @@ describe("all-specialist response presentation", () => {
   it("renders an unchallenged Engineer's recorded rebuttal alongside the other three", () => {
     const copy = structuredClone(demoRun);
     copy.messages = copy.messages.filter((message) => !(message.speaker === "engineer" && message.stage === "rebuttal"));
+    const review = copy.messages.find((message) => message.speaker === "red_team")!.envelope!;
+    review.fields.targetedRoles = ["vc", "customer", "competitor"];
+    (review.fields.challengeStatus as string[])[3] = "unavailable";
+    (review.fields.challengeUnavailable as string[])[3] = "The Engineer assessment was missing when the Red Team ran.";
     const opening = copy.messages.find((message) => message.speaker === "engineer")!;
     copy.messages.push({ ...opening, id: "engineer-response", stage: "rebuttal",
       envelope: { ...opening.envelope!, stage: "rebuttal", summary: "Normalization needs a production integration test.",

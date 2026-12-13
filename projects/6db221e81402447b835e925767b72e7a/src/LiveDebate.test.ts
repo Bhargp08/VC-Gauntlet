@@ -45,6 +45,18 @@ beforeEach(() => {
 });
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
+const ENGINEER_MISSING = "The Engineer assessment was missing when the Red Team ran.";
+
+function declineEngineer(run: DebateRun) {
+  run.messages = run.messages.map((message) => {
+    if (message.speaker !== "red_team") return message;
+    const copy = structuredClone(message);
+    (copy.envelope!.fields.challengeStatus as string[])[3] = "unavailable";
+    (copy.envelope!.fields.challengeUnavailable as string[])[3] = ENGINEER_MISSING;
+    return copy;
+  });
+}
+
 describe("Console pages", () => {
   it("opens on the openings page with each specialist's own opening reasoning", async () => {
     await renderPages(runAt("assessments"));
@@ -164,11 +176,13 @@ describe("Console pages", () => {
     const section = container.querySelector<HTMLElement>("#change-customer")!;
     expect(section.hidden).toBe(false);
     expect(section.querySelector(".score-move")?.textContent).toContain("80 → 60");
-    expect(section.textContent).toContain("Interest before an audit is not willingness to pay.");
-    expect(section.textContent).toContain("At least one clinic pays for a notice before an audit date is set.");
-    expect(section.textContent).toContain("Urgency depends on a concrete audit deadline.");
+    expect(section.textContent).toContain("Operators would pay if this removes the audit scramble.");
+    expect(section.textContent).toContain("adoptionScore 80/100");
+    expect(section.textContent).toContain("subscription competes with a sunk cost");
+    expect(section.textContent).toContain("Which clinic has paid, or committed budget, before an audit date was set?");
+    expect(section.textContent).toContain("No clinic has paid yet; payment is plausible only when an audit date is already booked.");
     expect(section.textContent).toContain("The proof is strongest when tied to a scheduled compliance event.");
-    const order = ["Red Team challenge", "Customer’s answer", "Resulting score"].map((label) => section.textContent!.indexOf(label));
+    const order = ["Challenged decision", "Red Team counter-case", "Question to answer", "Customer’s answer", "Resulting score"].map((label) => section.textContent!.indexOf(label));
     expect(order.every((index) => index >= 0)).toBe(true);
     expect(order).toEqual([...order].sort((left, right) => left - right));
     expect(container.querySelector<HTMLElement>("#change-vc")!.hidden).toBe(true);
@@ -179,6 +193,7 @@ describe("Console pages", () => {
     const customer = copy.messages.find((message) => message.id === "b2")!;
     customer.envelope!.changed = false;
     customer.envelope!.fields.adoptionScore = 80;
+    declineEngineer(copy);
     await renderPages(copy, true);
     await advance(1);
     const rows = [...container.querySelectorAll<HTMLElement>(".graph-row")];
@@ -186,9 +201,8 @@ describe("Console pages", () => {
     expect(rows[1].querySelector(".cause")!.textContent).toContain("Challenged · held firm");
     expect(rows[2].querySelector(".cause")!.textContent).toContain("Challenged · revised ↑10");
     expect(rows[3].querySelector(".cause")!.textContent).toContain("No challenge filed");
-    expect(rows[3].querySelector(".cause")!.textContent).toContain("The feasibility claim rests on one named connector");
-    expect(rows[1].querySelector(".bar-tick")).not.toBeNull();
-    expect(rows[0].querySelector(".bar-tick")).toBeNull();
+    expect(rows[3].querySelector(".cause")!.textContent).toContain(ENGINEER_MISSING);
+    expect(container.querySelector(".bar-tick")).toBeNull();
     const attribution = container.querySelector(".attribution")!.textContent;
     expect(attribution).toContain("The Red Team filed 3 of 4 challenges.");
     expect(attribution).toContain("Customer held firm under challenge.");
@@ -203,11 +217,12 @@ describe("Console pages", () => {
     engineer.envelope!.summary = "An unchallenged Engineer still answers.";
     const withoutExistingRebuttal = demoRun.messages.filter((message) => !(message.speaker === "engineer" && message.stage === "rebuttal"));
     const run = runAt("founder", [...withoutExistingRebuttal, engineer]);
+    declineEngineer(run);
     await renderPages(run, true); await advance(1);
     await click(container.querySelector<HTMLButtonElement>('[aria-label="Show Engineer score change"]')!);
     const section = container.querySelector<HTMLElement>("#change-engineer")!;
     expect(section.textContent).toContain("No challenge filed");
-    expect(section.textContent).toContain("The feasibility claim rests on one named connector");
+    expect(section.textContent).toContain(ENGINEER_MISSING);
     expect(section.textContent).toContain("An unchallenged Engineer still answers.");
     expect(section.textContent).toContain("Connector scope keeps delivery feasible.");
     expect(section.textContent).not.toContain("No targeted Red Team challenge recorded.");

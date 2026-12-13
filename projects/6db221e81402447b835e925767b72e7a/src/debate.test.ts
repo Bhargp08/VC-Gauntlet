@@ -9,13 +9,19 @@ import {
   contextSnapshot,
   createRun,
   failTurn,
-  ledgerFor,
   publicDebateRun,
   renderContext,
   requestVerdict,
   retryTurn,
   type DebateRun,
 } from "./debate";
+
+
+function answered(raw: string): string {
+  const parsed = JSON.parse(raw) as { changed?: unknown; fields?: Record<string, unknown> };
+  if (parsed.changed === undefined) return raw;
+  return JSON.stringify({ ...parsed, fields: { challengeAnswer: "The challenge is answered from the brief.", ...parsed.fields } });
+}
 
 function brief(idea: string): IdeaBrief {
   const result = validateBrief({
@@ -84,7 +90,7 @@ function finish(run: DebateRun, role: RoleId, raw: string): DebateRun {
   const started = beginTurn(run, role);
   expect(started.ok).toBe(true);
   if (!started.ok) return run;
-  const done = completeTurn(started.value, raw);
+  const done = completeTurn(started.value, answered(raw));
   expect(done.ok).toBe(true);
   if (!done.ok) return started.value;
   return done.value;
@@ -218,7 +224,7 @@ describe("debate order and recovery", () => {
   });
 });
 
-describe("deduction ledger final-score bound", () => {
+describe("rebuttal rescoring after a decision challenge", () => {
   const scoreField: Record<SpecialistRole, string> = {
     vc: "score",
     competitor: "threatScore",
@@ -227,7 +233,7 @@ describe("deduction ledger final-score bound", () => {
   };
 
   function minimalAssessment(role: SpecialistRole, score: number, positionLabel: string): string {
-    const fields: Record<string, unknown> = { [scoreField[role]]: score };
+    const fields: Record<string, unknown> = { [scoreField[role]]: score, challengeAnswer: `${role} answers the question.` };
     if (role === "vc") {
       Object.assign(fields, {
         investmentPosition: positionLabel, strongestInvestmentCase: "x", biggestFundabilityRisk: "x",
@@ -258,7 +264,7 @@ describe("deduction ledger final-score bound", () => {
     changeReason: string,
     extra: Record<string, unknown> = {},
   ): string {
-    const fields: Record<string, unknown> = { [scoreField[role]]: score };
+    const fields: Record<string, unknown> = { [scoreField[role]]: score, challengeAnswer: `${role} answers the question.` };
     if (role === "vc") {
       Object.assign(fields, {
         investmentPosition: positionLabel, strongestInvestmentCase: "x", biggestFundabilityRisk: "x",
@@ -286,110 +292,80 @@ describe("deduction ledger final-score bound", () => {
     });
   }
 
-  function redTeamChallenge(target: SpecialistRole, flawType: string, points: number): string {
-    const idx = SPECIALIST_ROLES.indexOf(target);
-    const unavailable4 = SPECIALIST_ROLES.map(() => "unavailable");
-    const at = (value: string) => unavailable4.map((v, i) => (i === idx ? value : v));
+  function redTeamChallenge(): string {
     return JSON.stringify({
-      summary: "The challenge targets an unsourced estimate.",
+      summary: "Each specialist decision is challenged with a concrete counter-case.",
       rationale: "x",
       assumptions: [],
-      risks: ["A confident score can hide an untested claim."],
+      risks: ["A confident score can hide an untested assumption."],
       positionLabel: "challenge",
       fields: {
-        targetedRoles: [target],
-        questions: ["What evidence backs this?"],
-        challengeStatus: at("substantive"),
+        targetedRoles: [...SPECIALIST_ROLES],
+        questions: SPECIALIST_ROLES.map((role) => `What would make the ${role} decision hold?`),
+        challengeStatus: SPECIALIST_ROLES.map(() => "substantive"),
         challengeTarget: [...SPECIALIST_ROLES],
-        challengeSource: at(`${target}-source`),
-        challengeClaim: at("claim text"),
-        challengeAnchor: at("the stated figure"),
-        challengeWhy: at("No source backs this specific number at all."),
-        challengeMust: at("A sourced estimate must survive direct scrutiny."),
-        challengeUnavailable: at("unavailable"),
-        challengeFlawType: at(flawType),
-        challengeSupportsScore: at(points > 0 ? "true" : "false"),
-        contradictionStatus: "none",
-        contradictionAgents: [],
-        contradictionSources: [],
-        contradictionAnchors: [],
-        contradictionExplanation: "There is no contradiction in the supplied claims.",
       },
     });
   }
 
-  function runWithChallenge(target: SpecialistRole, flawType: string): DebateRun {
+  function runWithChallenge(): DebateRun {
     let run = createRun(brief("Clinic intake copilot"));
     run = finish(run, "vc", minimalAssessment("vc", 50, "MAYBE"));
     run = finish(run, "customer", minimalAssessment("customer", 60, "warm"));
     run = finish(run, "competitor", minimalAssessment("competitor", 70, "COPYABLE_FEATURE"));
     run = finish(run, "engineer", minimalAssessment("engineer", 80, "buildable"));
-    run = finish(run, "red_team", redTeamChallenge(target, flawType, 15));
+    run = finish(run, "red_team", redTeamChallenge());
     return run;
   }
 
-  it("rejects a rebuttal whose revised score exceeds the unrecovered deduction bound", () => {
-    const run = runWithChallenge("customer", "unsupported_load_bearing_claim");
-    expect(ledgerFor(run, "customer")).toEqual([
-      expect.objectContaining({ points: 15, targetRole: "customer" }),
-    ]);
+  it("imposes no code ceiling: a challenged specialist may rescore in either direction with a reason", () => {
+    const run = runWithChallenge();
     const started = beginTurn(run, "customer");
     expect(started.ok).toBe(true);
     if (!started.ok) return;
-    // Opening 60, deduction 15 -> bound 45. 55 exceeds it.
-    const rejected = completeTurn(
+    const raised = completeTurn(
       started.value,
-      rebuttal("customer", 55, "warm", true, "Revised down somewhat after the challenge."),
+      rebuttal("customer", 90, "warm", true, "The founder's paid invoices answer the challenge, so adoption is stronger."),
     );
+    expect(raised.ok, raised.ok ? "" : raised.error.message).toBe(true);
+    const lowered = completeTurn(
+      started.value,
+      rebuttal("customer", 10, "warm", true, "The challenge showed nobody has paid, so adoption is weaker."),
+    );
+    expect(lowered.ok, lowered.ok ? "" : lowered.error.message).toBe(true);
+  });
+
+  it("requires every rebuttal to answer its Red Team question in fields.challengeAnswer", () => {
+    const run = runWithChallenge();
+    for (const role of ["vc", "customer", "competitor", "engineer"] as const) {
+      const started = beginTurn(run, role);
+      expect(started.ok).toBe(true);
+      if (!started.ok) return;
+      for (const answer of [undefined, "", "unavailable"]) {
+        const raw = JSON.parse(rebuttal(role, 50, role === "vc" ? "MAYBE" : role === "competitor" ? "COPYABLE_FEATURE" : "warm", true, "The challenge changed the score."));
+        if (answer === undefined) delete raw.fields.challengeAnswer;
+        else raw.fields.challengeAnswer = answer;
+        const result = completeTurn(started.value, JSON.stringify(raw));
+        expect(result.ok, `${role} ${String(answer)}`).toBe(false);
+        if (!result.ok) expect(result.error.message).toContain("fields.challengeAnswer");
+      }
+    }
+  });
+
+  it("rejects a score change without a reason and accepts a held score that states why", () => {
+    const run = runWithChallenge();
+    const started = beginTurn(run, "engineer");
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+    const unexplained = JSON.parse(rebuttal("engineer", 60, "buildable", true, "placeholder"));
+    delete unexplained.changeReason;
+    const rejected = completeTurn(started.value, JSON.stringify(unexplained));
     expect(rejected.ok).toBe(false);
-    if (!rejected.ok) expect(rejected.error.message).toMatch(/unrecovered deduction bound/i);
-  });
-
-  it("accepts a rebuttal score at or below the bound", () => {
-    const run = runWithChallenge("customer", "unsupported_load_bearing_claim");
-    const started = beginTurn(run, "customer");
-    expect(started.ok).toBe(true);
-    if (!started.ok) return;
-    const accepted = completeTurn(
+    if (!rejected.ok) expect(rejected.error.message).toMatch(/explain why the recommendation changed or held/i);
+    const held = completeTurn(
       started.value,
-      rebuttal("customer", 45, "warm", true, "Revised down to the unrecovered bound after the challenge."),
+      rebuttal("engineer", 80, "buildable", false, "The named dependency already has a working connector."),
     );
-    expect(accepted.ok).toBe(true);
-  });
-
-  it("restores the full bound once the entry is resolved with a structurally valid resolution", () => {
-    const run = runWithChallenge("customer", "unsupported_load_bearing_claim");
-    const started = beginTurn(run, "customer");
-    expect(started.ok).toBe(true);
-    if (!started.ok) return;
-    const recovered = completeTurn(
-      started.value,
-      rebuttal("customer", 60, "warm", false, "The flawed claim was withdrawn; the opening score stands.", {
-        ledgerResolutions: [{ entryId: "customer:challenge", type: "conceded_rescore", claimWithdrawn: true }],
-      }),
-    );
-    expect(recovered.ok, JSON.stringify(recovered.ok ? "" : recovered.error)).toBe(true);
-  });
-
-  it("applies the same subtraction rule to the Competitor's threatScore", () => {
-    const run = runWithChallenge("competitor", "mislabeled_evidence");
-    expect(ledgerFor(run, "competitor")).toEqual([
-      expect.objectContaining({ points: 25, targetRole: "competitor" }),
-    ]);
-    const started = beginTurn(run, "competitor");
-    expect(started.ok).toBe(true);
-    if (!started.ok) return;
-    // Opening 70, deduction 25 -> bound 45. 50 exceeds it.
-    const rejected = completeTurn(
-      started.value,
-      rebuttal("competitor", 50, "COPYABLE_FEATURE", true, "Revised down after the challenge."),
-    );
-    expect(rejected.ok).toBe(false);
-    if (!rejected.ok) expect(rejected.error.message).toMatch(/unrecovered deduction bound/i);
-    const accepted = completeTurn(
-      started.value,
-      rebuttal("competitor", 45, "COPYABLE_FEATURE", true, "Revised down to the bound after the challenge."),
-    );
-    expect(accepted.ok).toBe(true);
+    expect(held.ok, held.ok ? "" : held.error.message).toBe(true);
   });
 });

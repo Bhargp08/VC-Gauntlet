@@ -98,7 +98,7 @@ function Openings({ view }: { view: CommitteeView }) {
 }
 
 function ScoreChanges({ view, open, setOpen }: { view: CommitteeView; open: string | null; setOpen: (id: string | null) => void }) {
-  const revision = view.revision;
+  const biggestRisk = view.biggestRisk;
   return <section id="changes-page" aria-labelledby="changes-heading">
     <div className="page-intro"><p className="eyebrow">What moved, and who moved it</p><h2 id="changes-heading">Where the scores moved.</h2><p>Each change is attributed to the recorded challenge. Nothing here infers a cause the debate did not state.</p></div>
     <p className="attribution" aria-label="Attribution summary">{attributionSentence(view)}</p>
@@ -106,17 +106,17 @@ function ScoreChanges({ view, open, setOpen }: { view: CommitteeView; open: stri
       {view.specialists.map((agent) => {
         const slot = view.challengeSlots.find((item) => item.target?.id === agent.id);
         const cause = causeFor(agent, slot);
-        const marked = revision?.warranted && revision.target?.id === agent.id && revision.positionScore != null;
+        const flagged = biggestRisk?.target?.id === agent.id;
         return <div className="graph-row" key={agent.id} style={{ "--agent": agent.color } as CSSProperties}>
           <button className="specialist-node" aria-label={`Show ${agent.label} score change`} aria-controls={`change-${agent.id}`} aria-expanded={open === agent.id} onClick={() => setOpen(open === agent.id ? null : agent.id)}><span className="node-circle" aria-hidden="true">{agent.short}</span><span>{agent.label}</span></button>
           <div className="graph-body">
-            <ScoreBars agent={agent} marker={marked ? { position: revision.positionScore!, label: `Red Team named ${revision.position} for revision` } : null} />
+            <ScoreBars agent={agent} />
             <p className={`cause cause-${cause.kind}`}>{cause.text}{cause.detail ? <small>{cause.detail}</small> : null}</p>
-            {marked ? <p className="revision-note">The Red Team named <b>{revision.position}</b> as the position to reconsider{revision.reason ? ` — ${revision.reason}` : "."} It did not assign a replacement score.</p> : null}
+            {flagged ? <p className="biggest-risk-note"><b>Red Team’s biggest risk</b>{biggestRisk.decision ? `“${biggestRisk.decision}”` : null}{biggestRisk.why ? ` — ${biggestRisk.why}` : null} It did not assign a replacement score.</p> : null}
           </div>
         </div>;
       })}
-      <p className="graph-note">Each bar uses the specialist’s own scale. The tick marks a position the Red Team asked to revisit, not a target score.</p>
+      <p className="graph-note">Each bar uses the specialist’s own scale. Only the specialist can rescore itself; the Red Team never proposes a score.</p>
     </section>
     <div className="specialist-sections">{view.specialists.map((agent) => {
       const slot = view.challengeSlots.find((item) => item.target?.id === agent.id);
@@ -126,10 +126,12 @@ function ScoreChanges({ view, open, setOpen }: { view: CommitteeView; open: stri
         <div id={`change-${agent.id}`} hidden={open !== agent.id}>
           <p className="eyebrow">Challenge → answer → score</p>
           {slot?.status === "substantive" ? <>
-            <h4>Red Team challenge</h4>
-            <blockquote>{slot.claim ?? "Challenge text unavailable."}</blockquote>
-            {slot.challengeWhy ? <p>{slot.challengeWhy}</p> : null}
-            {slot.must ? <p className="must"><b>What must be true</b>{slot.must}</p> : null}
+            <h4>Challenged decision</h4>
+            <blockquote>{slot.decision ?? "Challenged decision unavailable."}{slot.scoreLabel ? <cite>{slot.scoreLabel}</cite> : null}</blockquote>
+            <h4>Red Team counter-case</h4>
+            {slot.counterCase ? <p>{slot.counterCase}</p> : null}
+            {slot.evidence ? <p className="evidence-label"><b>Evidence</b>{slot.evidence}</p> : null}
+            {slot.question ? <p className="must"><b>Question to answer</b>{slot.question}</p> : null}
           </> : slot?.status === "unavailable" ? <>
             <h4>No challenge filed</h4>
             <p className="declined-note">{slot.reason ?? "The Red Team recorded a declined slot without a reason."}</p>
@@ -141,7 +143,10 @@ function ScoreChanges({ view, open, setOpen }: { view: CommitteeView; open: stri
             <p>No Red Team slot was recorded for this specialist.</p>
           </>}
           <h4>{agent.label}’s answer</h4>
-          <p>{slot?.responsePending ? "Rebuttal not recorded yet." : slot?.response ?? "Rebuttal text unavailable."}</p>
+          {slot?.responsePending ? <p>Rebuttal not recorded yet.</p> : <>
+            <p className="challenge-answer">{slot?.answer ?? "No direct answer to the question was recorded."}</p>
+            {slot?.response ? <p>{slot.response}</p> : null}
+          </>}
           {agent.reason ? <p className="specialist-reason"><b>Reason given</b>{agent.reason}</p> : null}
           <h4>Resulting score</h4>
           <ScoreBars agent={agent} />

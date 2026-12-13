@@ -1,5 +1,4 @@
 import {
-  ledgerAppendixFor,
   parseContribution,
   parseModelJson,
   type CompetitorScorecard,
@@ -12,7 +11,6 @@ import {
   beginTurn,
   completeTurn,
   failTurn,
-  ledgerFor,
   openingComparisonFor,
   type DebateFailure,
   type DebateResult,
@@ -37,7 +35,7 @@ Opening assessment and rebuttal:
 - Put those fields in summary as well as fields so the card is readable.
 
 Rebuttal, after the Red Team challenge:
-- Copy one phrase verbatim from the Red Team challenge into fields.challengeReference, then answer it.
+- The Red Team challenged your threatScore. Copy one phrase verbatim from the Red Team challenge addressed to you into fields.challengeReference, then answer that challenge's question directly in fields.challengeAnswer.
 - Return the full scorecard again. Set changed to true only if threatScore or stance differs from the opening. changeReason says why. If the challenge proved an assumption weak, admit it and revise.
 
 Founder response:
@@ -212,8 +210,7 @@ export async function runCompetitorTurn(
   const locked = started.value;
   const stage = locked.lock!.stage;
 
-  const appendix = stage === "rebuttal" ? ledgerAppendixFor(ledgerFor(locked, "competitor")) : "";
-  const generated = await generateContribution(locked, "competitor", stage, registry, client, appendix);
+  const generated = await generateContribution(locked, "competitor", stage, registry, client);
   if (!generated.ok) {
     return reject(locked, {
       code: generated.error.code,
