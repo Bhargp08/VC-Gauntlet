@@ -656,3 +656,86 @@ describe("Chair concession attribution", () => {
     if (!result.ok) expect(result.message).toMatch(/invented a concession/i);
   });
 });
+
+describe("Chair deduction ledger", () => {
+  const LEDGER_ANCHOR = "the pilot conversion claim";
+
+  function readyWithUnrecoveredCustomerLedger(): DebateRun {
+    let run = createRun(brief());
+    run = fill(run, "vc", specialist("vc", "MAYBE", "assessment"));
+    run = fill(run, "customer", specialist("customer", "skeptical", "assessment"));
+    run = fill(run, "competitor", specialist("competitor", "crowded", "assessment"));
+    run = fill(run, "engineer", specialist("engineer", "buildable", "assessment"));
+    const idx = SPECIALIST_ROLES.indexOf("customer");
+    const unavailable4 = SPECIALIST_ROLES.map(() => "unavailable");
+    const at = (value: string) => unavailable4.map((v, i) => (i === idx ? value : v));
+    const challenge = JSON.stringify({
+      summary: "Pilot clinics rarely convert.",
+      rationale: "A pilot is not willingness to pay.",
+      assumptions: [{ statement: "Conversion is unknown.", grounding: "unknown" }],
+      risks: ["The wedge is a feature."],
+      positionLabel: "challenge",
+      fields: {
+        targetedRoles: ["customer"],
+        questions: ["Which switching claim is evidenced?"],
+        challengeStatus: at("substantive"),
+        challengeTarget: [...SPECIALIST_ROLES],
+        challengeSource: at("customer-source"),
+        challengeClaim: at("claim text citing " + LEDGER_ANCHOR),
+        challengeAnchor: at(LEDGER_ANCHOR),
+        challengeWhy: at("No source backs this specific number at all."),
+        challengeMust: at("A sourced estimate must survive direct scrutiny."),
+        challengeUnavailable: at("unavailable"),
+        challengeFlawType: at("unsupported_load_bearing_claim"),
+        challengeSupportsScore: at("true"),
+        contradictionStatus: "none",
+        contradictionAgents: [],
+        contradictionSources: [],
+        contradictionAnchors: [],
+        contradictionExplanation: "There is no contradiction in the supplied claims.",
+      },
+    });
+    run = fill(run, "red_team", challenge);
+    run = fill(run, "vc", specialist("vc", "MAYBE", "rebuttal"));
+    // No ledgerResolutions supplied: the customer entry stays unrecovered.
+    run = fill(run, "customer", specialist("customer", "skeptical", "rebuttal"));
+    run = fill(run, "competitor", specialist("competitor", "crowded", "rebuttal"));
+    run = fill(run, "engineer", specialist("engineer", "buildable", "rebuttal"));
+    const requested = requestVerdict(run);
+    if (!requested.ok) throw new Error(requested.error.message);
+    return requested.value;
+  }
+
+  it("rejects a verdict whose demandReason does not address an unrecovered Customer ledger entry", () => {
+    const run = readyWithUnrecoveredCustomerLedger();
+    const result = normalizeChairPayload(
+      run,
+      payload("PIVOT", { fields: { finalNote: "Sell to clinic groups, not independent managers." } }),
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.message).toMatch(/unrecovered customer deduction.*demandReason/i);
+  });
+
+  it("accepts a verdict whose demandReason references the unrecovered entry's anchor", () => {
+    const run = readyWithUnrecoveredCustomerLedger();
+    const result = normalizeChairPayload(
+      run,
+      payload("PIVOT", {
+        fields: {
+          finalNote: "Sell to clinic groups, not independent managers.",
+          demandReason: `Customer's claim about ${LEDGER_ANCHOR} was never backed by a source, and that deduction was never recovered.`,
+        },
+      }),
+    );
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+  });
+
+  it("does not require any dimension reasoning to address a run with no ledger entries", () => {
+    const run = ready();
+    const result = normalizeChairPayload(
+      run,
+      payload("PIVOT", { fields: { finalNote: "Sell to clinic groups, not independent managers." } }),
+    );
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+  });
+});

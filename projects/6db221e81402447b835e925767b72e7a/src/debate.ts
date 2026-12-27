@@ -6,6 +6,7 @@ import {
   computeLedgerEntries,
   getPrimaryScore,
   isSpecialist,
+  ledgerDeductionTotal,
   matchResolutions,
   parseContribution,
   type ContributionStage,
@@ -148,6 +149,50 @@ export function ledgerFor(run: DebateRun, role?: RoleId): LedgerEntry[] {
   const message = run.messages.find((item) => item.speaker === "red_team" && item.stage === "challenge");
   const entries = computeLedgerEntries(message?.envelope ?? null);
   return role ? entries.filter((entry) => entry.targetRole === role) : entries;
+}
+
+/** Whether the model's own rebuttal resolution for this entry structurally recovers it. */
+export function ledgerEntryRecovered(run: DebateRun, entry: LedgerEntry): boolean {
+  const rebuttal = run.messages.find(
+    (item) => item.speaker === entry.targetRole && item.stage === "rebuttal",
+  );
+  const resolutions = rebuttal?.envelope?.ledgerResolutions ?? [];
+  return matchResolutions([entry], resolutions).get(entry.id)?.recovered ?? false;
+}
+
+export function unrecoveredLedgerEntries(run: DebateRun): LedgerEntry[] {
+  return ledgerFor(run).filter((entry) => !ledgerEntryRecovered(run, entry));
+}
+
+/**
+ * Human-readable ledger block for the Chair's and the verdict chat's context: per challenged
+ * agent, its opening score, each entry's flaw type/anchor/points and recovery outcome, and the
+ * final (rescored or unchanged) score actually recorded in its rebuttal. Ledger movement is
+ * reported here for the Chair's reasoning only — it is never itself a "debate changed" event.
+ */
+export function ledgerDossier(run: DebateRun): string {
+  const entries = ledgerFor(run);
+  if (entries.length === 0) {
+    return "DEDUCTION LEDGER\n(No challenge or contradiction priced a deduction against any agent this run.)";
+  }
+  const byRole = new Map<SpecialistRole, LedgerEntry[]>();
+  for (const entry of entries) {
+    byRole.set(entry.targetRole, [...(byRole.get(entry.targetRole) ?? []), entry]);
+  }
+  const lines = ["DEDUCTION LEDGER"];
+  for (const [role, roleEntries] of byRole) {
+    const opening = openingComparisonFor(run, role);
+    const rebuttal = run.messages.find((item) => item.speaker === role && item.stage === "rebuttal");
+    const finalScore = rebuttal?.envelope ? getPrimaryScore(rebuttal.envelope) : opening?.score ?? null;
+    lines.push(
+      `${role}: opening ${opening?.score ?? "none"}, final ${finalScore ?? "none"}, unrecovered total ${ledgerDeductionTotal(roleEntries.filter((entry) => !ledgerEntryRecovered(run, entry)))}.`,
+    );
+    for (const entry of roleEntries) {
+      const outcome = ledgerEntryRecovered(run, entry) ? "recovered" : "unrecovered";
+      lines.push(`  - id ${entry.id}; flawType ${entry.flawType}; points ${entry.points}; anchor "${entry.anchor}"; ${outcome}.`);
+    }
+  }
+  return lines.join("\n");
 }
 
 export function requiredStagesComplete(run: DebateRun): boolean {

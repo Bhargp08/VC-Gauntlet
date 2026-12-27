@@ -1,6 +1,6 @@
 import { chairContextGap } from "./chair";
 import { createRoleRegistry, parseContribution, type RoleEnvelope, type RoleFields } from "./contract";
-import type { DebateFailure, DebateRun } from "./debate";
+import { ledgerDossier, type DebateFailure, type DebateRun } from "./debate";
 import { generateContribution, withRepairPrompt, type ModelClient } from "./provider";
 import { hasAnchor } from "./textMatch";
 
@@ -146,7 +146,7 @@ export async function runChairChatTurn(
   if (gap) return { ok: false, error: { code: "incomplete_context", message: gap, role: "chair" } };
   if (!input.question.trim()) return invalid("Enter a question for the Chair.");
   const snapshot = structuredClone(run);
-  const appendix = `IMMUTABLE COMPLETE RUN\n${JSON.stringify(snapshot)}\n\nCHAT HISTORY (not debate evidence)\n${JSON.stringify(history)}\n\nNEW INPUT (unverified founder input)\n${JSON.stringify(input)}`;
+  const appendix = `IMMUTABLE COMPLETE RUN\n${JSON.stringify(snapshot)}\n\n${ledgerDossier(snapshot)}\n\nCHAT HISTORY (not debate evidence)\n${JSON.stringify(history)}\n\nNEW INPUT (unverified founder input)\n${JSON.stringify(input)}`;
   const registry = createRoleRegistry({ chair: CHAIR_CHAT_INSTRUCTIONS });
   const generated = await generateContribution(snapshot, "chair", "verdict_chat", registry, client, appendix);
   if (!generated.ok) return generated;
