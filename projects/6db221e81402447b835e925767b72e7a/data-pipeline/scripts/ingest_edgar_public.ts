@@ -49,6 +49,14 @@ export function classify(e: CompanyEvidence): Outcome {
   return outcomes[0] ?? { reason };
 }
 
+/** Initial request plus about five retries. Each wait doubles and stays at or under 60 seconds. */
+export const SEC_SERVER_ATTEMPTS = 6;
+export function secBackoffMs(retry: number): number {
+  return Math.min(1000 * 2 ** retry, 60_000);
+}
+export class SecThrottleError extends Error {}
+export const isSecServerError = (error: unknown) => /^SEC HTTP 5\d\d:/.test(error instanceof Error ? error.message : String(error));
+
 export class SecClient {
   private nextRequest = 0;
   private userAgent: string;
@@ -64,22 +72,33 @@ export class SecClient {
       try { const saved = JSON.parse(await readFile(path, 'utf8')); if (saved.url === url && typeof saved.text === 'string' && saved.fetchedAt) return saved; }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
     }
-    for (let attempt = 0; attempt < 4; attempt++) {
+    for (let attempt = 0; attempt < SEC_SERVER_ATTEMPTS; attempt++) {
       const slot = Math.max(Date.now(), this.nextRequest);
       this.nextRequest = slot + 150;
       const wait = slot - Date.now();
-      if (wait > 0) await new Promise(r => setTimeout(r, wait)); // one-shot throttle, not state polling
+      if (wait > 0) await new Promise(r => setTimeout(r, wait)); // one-shot throttle, under 10 requests/second
       try {
         const response = await fetch(url, { headers: { 'User-Agent': this.userAgent, Accept: '*/*' }, signal: AbortSignal.timeout(60000) });
-        if (!response.ok) throw new Error(`SEC HTTP ${response.status}: ${url}`);
+        if (response.status === 429 || response.status === 403) {
+          await response.body?.cancel();
+          throw new SecThrottleError(`SEC throttled HTTP ${response.status}: ${url}`);
+        }
+        if (!response.ok) {
+          await response.body?.cancel();
+          throw new Error(`SEC HTTP ${response.status}: ${url}`);
+        }
         const result = { url, text: await response.text(), fetchedAt: new Date().toISOString() };
         await mkdir(this.cacheDir, { recursive: true });
         await writeFile(path + '.tmp', JSON.stringify(result));
         await rename(path + '.tmp', path);
         return result;
       } catch (error) {
-        if (attempt === 3) throw error;
-        await new Promise(r => setTimeout(r, 1000 * 2 ** attempt)); // bounded retry only after failure
+        if (error instanceof SecThrottleError) throw error;
+        const message = error instanceof Error ? error.message : String(error);
+        const status = /^SEC HTTP (\d+)/.exec(message)?.[1];
+        if (status && !status.startsWith('5')) throw error;
+        if (attempt === SEC_SERVER_ATTEMPTS - 1) throw error;
+        await new Promise(r => setTimeout(r, secBackoffMs(attempt)));
       }
     }
     throw new Error('Unreachable');
@@ -96,6 +115,17 @@ export function parseFormIndex(text: string): Filing[] {
 }
 interface SearchHit { _id: string; _source: { ciks: string[]; adsh: string; file_date: string; file_type: string; items?: string[] }; }
 export async function searchBankruptcies(client: SecClient, start: string, end: string, cik?: string): Promise<Filing[]> {
+  try {
+    return await searchBankruptcyWindow(client, start, end, cik);
+  } catch (error) {
+    if (error instanceof SecThrottleError || !isSecServerError(error) || start === end) throw error;
+    const mid = new Date(Math.floor((Date.parse(start) + Date.parse(end)) / (2 * DAY)) * DAY).toISOString().slice(0, 10);
+    const next = new Date(Date.parse(mid) + DAY).toISOString().slice(0, 10);
+    if (next > end) throw error;
+    return [...await searchBankruptcies(client, start, mid, cik), ...await searchBankruptcies(client, next, end, cik)];
+  }
+}
+async function searchBankruptcyWindow(client: SecClient, start: string, end: string, cik?: string): Promise<Filing[]> {
   const query = async (from: number) => {
     const params = new URLSearchParams({ forms: '8-K', dateRange: 'custom', startdt: start, enddt: end, from: String(from), size: '100' });
     // Item 1.03's heading is Bankruptcy or Receivership; retain both search terms.
