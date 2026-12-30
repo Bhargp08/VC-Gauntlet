@@ -96,7 +96,7 @@ export function ingestDirectory(db: DatabaseSync, records: unknown[], now = new 
       const writes: Company = {};
       if (!company) {
         company = { id: randomUUID() };
-        Object.assign(writes, { name, name_normalized: normalized, industry, founded_year: collision ? null : year, status, status_source: SOURCE, status_checked_at: now, company_scale: scale, source_dataset: SOURCE });
+        Object.assign(writes, { name, name_normalized: normalized, industry, yc_batch_year: collision ? null : year, status, status_source: SOURCE, status_checked_at: now, company_scale: scale, source_dataset: SOURCE });
         const fields = Object.keys(writes);
         db.prepare(`INSERT INTO companies(id, ${fields.join(',')}) VALUES (?, ${fields.map(() => '?').join(',')})`).run(company.id, ...Object.values(writes));
         counts.created++;
@@ -107,12 +107,12 @@ export function ingestDirectory(db: DatabaseSync, records: unknown[], now = new 
           counts.statusChanged++;
         }
         if (company.industry === null && industry !== null) { writes.industry = industry; counts.fieldsFilled++; }
-        if (company.founded_year === null && year !== null) {
+        if (company.yc_batch_year === null && year !== null) {
           const occupied = byName.get(company.name_normalized, year) as Company | undefined;
           if (occupied && occupied.id !== company.id) collision = true;
           else if (company.dissolved_year !== null && Number(company.dissolved_year) < year) {
-            log(`YC ${nativeId} ${JSON.stringify(name)}: batch year exceeds dissolved year; founded_year left NULL`);
-          } else { writes.founded_year = year; counts.fieldsFilled++; }
+            log(`YC ${nativeId} ${JSON.stringify(name)}: batch year exceeds dissolved year; yc_batch_year left NULL`);
+          } else { writes.yc_batch_year = year; counts.fieldsFilled++; }
         }
         if (company.company_scale === 'unknown') { writes.company_scale = scale; counts.fieldsFilled++; }
         const fields = Object.keys(writes);

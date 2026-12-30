@@ -5,11 +5,6 @@
     "description": "Customers did not have a sufficiently important problem or demand for the offering."
   },
   {
-    "tag": "poor PMF",
-    "tag_type": "root",
-    "description": "The product failed to fit the needs of its intended market despite a potential underlying need."
-  },
-  {
     "tag": "bad timing",
     "tag_type": "root",
     "description": "The offering arrived before market readiness or after its viable opportunity had passed."
